@@ -341,9 +341,10 @@
 
 ### 6.1 约定
 
-- 类型用数据库中立写法：`bigint`、`varchar(n)`、`text`、`bool`、`date`、`timestamp`、`numeric(14,2)`、`json`。
+- 类型用数据库中立写法：`bigint`、`varchar(n)`、`text`、`bool`、`date`、`timestamp`、`json`。
 - 所有主表带 `created_at`、`updated_at`；业务主表带 `is_deleted`（软删除）。
 - 时间存 UTC，展示按东八区。
+- 金额以"分"为单位存整数，避免浮点误差。
 - 不使用触发器和存储过程。
 - 状态字段用字符串枚举，取值见第 4 章。
 
@@ -450,8 +451,8 @@ orders                                           -- 一单 = 一块板
   stackup_requirements text                        -- 叠层、阻抗、特殊工艺
   -- 商务
   priority          varchar(10) NOT NULL DEFAULT 'normal'   -- normal | urgent
-  order_amount      numeric(14,2)                  -- 客户金额
-  cost_amount       numeric(14,2)                  -- 设计成本
+  order_amount_cents bigint                        -- 客户金额（分）
+  cost_amount_cents  bigint                        -- 设计成本（分）
   payment_status    varchar(10) NOT NULL DEFAULT 'unpaid'  -- unpaid | partial | paid
   promised_date     date                           -- 承诺交期
   -- 人员与派单
@@ -796,7 +797,7 @@ sequences
 
 | 端 | 选型 |
 |---|---|
-| 后端 | Node.js 24、TypeScript、Fastify、Zod、Drizzle ORM、better-sqlite3（预编译二进制；安装失败时退回 Node 内置 `node:sqlite`） |
+| 后端 | Node.js 24、TypeScript、Fastify、Zod、Drizzle ORM、better-sqlite3（预编译二进制）。安装失败时改用 Node 内置 `node:sqlite` 加 Drizzle `sqlite-proxy` 驱动，并补事务互斥锁 |
 | 后端辅助 | `@fastify/cookie`、`@fastify/jwt`、`@fastify/multipart`、`@fastify/static`、exceljs（导出）、archiver（打包） |
 | 前端 | React 18.3（与 Ant Design 5 兼容最稳）、TypeScript、Vite、Ant Design 5、TanStack Query、React Router、dayjs |
 | 测试 | Vitest（状态机单元测试、接口集成测试） |

@@ -30,7 +30,8 @@ export const stageTemplates = sqliteTable('stage_templates', {
   seq: integer('seq').notNull(),
   name: text('name', { length: 50 }).notNull(),
   description: text('description'),
-  submitRole: text('submit_role', { enum: ['sales', 'pm'] }).notNull(),
+  /** 允许提交该环节的角色：sales（仅环节 ①）或 admin */
+  submitRole: text('submit_role', { enum: ['sales', 'admin'] }).notNull(),
   customerConfirmMode: text('customer_confirm_mode', { enum: CONFIRM_MODES }).notNull(),
   defaultDays: integer('default_days').notNull(),
   deliverables: text('deliverables_json', { mode: 'json' }).$type<string[]>().notNull(),

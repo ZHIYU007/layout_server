@@ -9,7 +9,6 @@ let app: FastifyInstance;
 let admin: TestUser;
 let sales1: TestUser;
 let sales2: TestUser;
-let pm: TestUser;
 let reviewer: TestUser;
 let vendorId: number;
 let orderId: number;
@@ -25,7 +24,6 @@ beforeAll(async () => {
   admin = await createUser(app, 'admin01', ['admin'], ADMIN_PASSWORD);
   sales1 = await createUser(app, 'sales01', ['sales']);
   sales2 = await createUser(app, 'sales02', ['sales']);
-  pm = await createUser(app, 'pm01', ['pm']);
   reviewer = await createUser(app, 'reviewer01', ['reviewer']);
 
   const adminCookie = await loginAs(app, admin);
@@ -117,17 +115,17 @@ describe('订单', () => {
     const cookie = await loginAs(app, sales1);
     const res = await api(app, 'POST', `/api/orders/${orderId}/assign`, cookie, {
       vendorId,
-      pmOwnerId: pm.id,
+      pmOwnerId: admin.id,
       reviewerId: reviewer.id,
     });
     expect(res.statusCode).toBe(403);
   });
 
-  it('项目经理派单：自动排计划日期，指定审核人', async () => {
-    const cookie = await loginAs(app, pm);
+  it('管理员派单：自动排计划日期，指定审核人', async () => {
+    const cookie = await loginAs(app, admin);
     const res = await api(app, 'POST', `/api/orders/${orderId}/assign`, cookie, {
       vendorId,
-      pmOwnerId: pm.id,
+      pmOwnerId: admin.id,
       reviewerId: reviewer.id,
       plannedDates: { '5': '2099-12-25' },
     });
@@ -148,10 +146,10 @@ describe('订单', () => {
   });
 
   it('计划日期晚于承诺交期时给出提醒', async () => {
-    const cookie = await loginAs(app, pm);
+    const cookie = await loginAs(app, admin);
     const res = await api(app, 'POST', `/api/orders/${orderId}/assign`, cookie, {
       vendorId,
-      pmOwnerId: pm.id,
+      pmOwnerId: admin.id,
       reviewerId: reviewer.id,
       plannedDates: { '5': '2100-01-10' },
     });
@@ -175,7 +173,7 @@ describe('订单', () => {
     const date = await api(app, 'PUT', `/api/orders/${orderId}`, cookie, { promisedDate: '2099-11-30' });
     expect(date.statusCode).toBe(403);
 
-    const pmCookie = await loginAs(app, pm);
+    const pmCookie = await loginAs(app, admin);
     const pmEdit = await api(app, 'PUT', `/api/orders/${orderId}`, pmCookie, {
       costAmountCents: 800000,
     });
@@ -192,7 +190,7 @@ describe('订单', () => {
     const otherCookie = await loginAs(app, sales2);
     expect((await api(app, 'GET', '/api/orders', otherCookie)).json().total).toBe(0);
 
-    const pmCookie = await loginAs(app, pm);
+    const pmCookie = await loginAs(app, admin);
     const inProgress = await api(app, 'GET', '/api/orders?status=in_progress', pmCookie);
     expect(inProgress.json().total).toBe(1);
     const overdue = await api(app, 'GET', '/api/orders?overdue=true', pmCookie);
@@ -202,7 +200,7 @@ describe('订单', () => {
   });
 
   it('挂起后记住原状态，恢复后回到原状态', async () => {
-    const cookie = await loginAs(app, pm);
+    const cookie = await loginAs(app, admin);
     const suspended = await api(app, 'POST', `/api/orders/${orderId}/suspend`, cookie, {
       reason: '等待客户补充结构图',
     });
@@ -221,9 +219,9 @@ describe('订单', () => {
     expect(res.statusCode).toBe(409);
   });
 
-  it('已开始订单项目经理不能取消，管理员可以', async () => {
-    const pmCookie = await loginAs(app, pm);
-    const denied = await api(app, 'POST', `/api/orders/${orderId}/cancel`, pmCookie, {
+  it('销售不能取消订单，管理员可以；取消后不能再修改', async () => {
+    const salesCookie = await loginAs(app, sales1);
+    const denied = await api(app, 'POST', `/api/orders/${orderId}/cancel`, salesCookie, {
       reason: '客户取消项目',
     });
     expect(denied.statusCode).toBe(403);
@@ -235,7 +233,7 @@ describe('订单', () => {
     expect(cancelled.statusCode).toBe(200);
     expect(cancelled.json().order.status).toBe('cancelled');
 
-    const edit = await api(app, 'PUT', `/api/orders/${orderId}`, pmCookie, { remark: '改不了' });
+    const edit = await api(app, 'PUT', `/api/orders/${orderId}`, adminCookie, { remark: '改不了' });
     expect(edit.statusCode).toBe(400);
   });
 

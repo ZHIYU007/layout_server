@@ -10,7 +10,6 @@ let admin: TestUser;
 let sales1: TestUser;
 let sales2: TestUser;
 let sales3: TestUser;
-let pm: TestUser;
 
 beforeAll(async () => {
   app = await buildApp({
@@ -24,7 +23,6 @@ beforeAll(async () => {
   sales1 = await createUser(app, 'sales01', ['sales']);
   sales2 = await createUser(app, 'sales02', ['sales']);
   sales3 = await createUser(app, 'sales03', ['sales']);
-  pm = await createUser(app, 'pm01', ['pm']);
 });
 
 afterAll(async () => {
@@ -65,14 +63,13 @@ describe('用户与角色', () => {
     expect((await api(app, 'GET', '/api/users', cookie)).statusCode).toBe(403);
   });
 
-  it('角色列表包含 4 个角色，权限点齐全', async () => {
+  it('角色列表包含 3 个角色，权限点齐全', async () => {
     const cookie = await loginAs(app, sales1);
     const res = await api(app, 'GET', '/api/roles', cookie);
     expect(res.statusCode).toBe(200);
     expect(res.json().items.map((r: { code: string }) => r.code)).toEqual([
       'admin',
       'sales',
-      'pm',
       'reviewer',
     ]);
     expect(res.json().permissions.length).toBeGreaterThan(30);
@@ -144,8 +141,8 @@ describe('客户', () => {
     expect(other.statusCode).toBe(403);
   });
 
-  it('项目经理看得到全部客户', async () => {
-    const cookie = await loginAs(app, pm);
+  it('管理员看得到全部客户', async () => {
+    const cookie = await loginAs(app, admin);
     const list = await api(app, 'GET', '/api/customers', cookie);
     expect(list.json().total).toBe(2);
   });
@@ -202,8 +199,8 @@ describe('客户', () => {
 });
 
 describe('设计公司', () => {
-  it('项目经理可以新增，销售只能查看', async () => {
-    const pmCookie = await loginAs(app, pm);
+  it('管理员可以新增设计公司，销售只能查看', async () => {
+    const pmCookie = await loginAs(app, admin);
     const created = await api(app, 'POST', '/api/vendors', pmCookie, {
       name: '某某设计',
       contactName: '赵工',

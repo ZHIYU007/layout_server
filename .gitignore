@@ -1,0 +1,31 @@
+# 依赖
+node_modules/
+
+# 构建产物
+dist/
+*.tsbuildinfo
+
+# 环境变量与密钥
+.env
+.env.*
+!.env.example
+
+# 运行时数据（正常放在仓库外，这里兜底）
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+
+# 日志与临时文件
+*.log
+*.tmp
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Claude Code 本机设置
+.claude/settings.local.json

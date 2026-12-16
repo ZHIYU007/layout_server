@@ -12,6 +12,7 @@ import { customerRoutes } from './modules/customer/routes.js';
 import { iamRoutes } from './modules/iam/routes.js';
 import { orderRoutes } from './modules/order/routes.js';
 import { vendorRoutes } from './modules/vendor/routes.js';
+import { workflowRoutes } from './modules/workflow/routes.js';
 
 export interface BuildAppOptions {
   dbPath?: string;
@@ -71,6 +72,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await app.register(customerRoutes, { prefix: '/api' });
   await app.register(vendorRoutes, { prefix: '/api' });
   await app.register(orderRoutes, { prefix: '/api' });
+  await app.register(workflowRoutes, { prefix: '/api' });
 
   return app;
 }

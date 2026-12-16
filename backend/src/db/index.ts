@@ -6,6 +6,9 @@ import * as schema from './schema/index.js';
 
 export type Db = BetterSQLite3Database<typeof schema>;
 
+/** 只需要读写数据的调用方：数据库实例或事务对象都适用 */
+export type DbExecutor = Pick<Db, 'select' | 'insert' | 'update' | 'delete'>;
+
 export interface DatabaseHandle {
   db: Db;
   sqlite: Database.Database;

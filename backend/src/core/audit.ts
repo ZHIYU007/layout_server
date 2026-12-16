@@ -1,4 +1,4 @@
-import type { Db } from '../db/index.js';
+import type { DbExecutor } from '../db/index.js';
 import { auditLogs } from '../db/schema/index.js';
 
 export interface AuditInput {
@@ -13,7 +13,7 @@ export interface AuditInput {
   userAgent?: string | null;
 }
 
-export function writeAudit(db: Db, input: AuditInput): void {
+export function writeAudit(db: DbExecutor, input: AuditInput): void {
   db.insert(auditLogs)
     .values({
       actorId: input.actorId ?? null,

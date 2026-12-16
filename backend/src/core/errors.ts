@@ -40,6 +40,14 @@ export function errorHandler(
     });
   }
 
+  // SQLite 唯一键、外键等约束冲突
+  const errorCode = 'code' in error && typeof error.code === 'string' ? error.code : '';
+  if (errorCode.startsWith('SQLITE_CONSTRAINT')) {
+    return reply
+      .status(409)
+      .send({ error: { code: 'CONSTRAINT_VIOLATION', message: '数据重复或违反约束' } });
+  }
+
   const rawStatus = 'statusCode' in error ? error.statusCode : undefined;
   const statusCode =
     typeof rawStatus === 'number' && rawStatus >= 400 && rawStatus < 500 ? rawStatus : 500;

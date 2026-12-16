@@ -1,0 +1,762 @@
+import { and, asc, count, desc, eq, gte, like, lt, lte, notInArray, or, type SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/sqlite-core';
+import { z } from 'zod';
+import type { AuthUser } from '../../core/auth.js';
+import { writeAudit } from '../../core/audit.js';
+import { getConfigInt } from '../../core/config.js';
+import { addDays, diffDays, isValidDateStr, maxDate, todayStr } from '../../core/datetime.js';
+import { badRequest, forbidden, notFound } from '../../core/errors.js';
+import { boolQuery, listQuerySchema, offsetOf, paged } from '../../core/pagination.js';
+import { hasPermission, hasRole } from '../../core/rbac.js';
+import {
+  activeCustomer,
+  assertCustomerAccess,
+  assertOrderAccess,
+  orderScope,
+} from '../../core/scope.js';
+import { nextSequence } from '../../core/sequence.js';
+import type { Db, DbExecutor } from '../../db/index.js';
+import {
+  contacts,
+  customers,
+  ORDER_STATUSES,
+  orderStages,
+  orders,
+  stageHistories,
+  stageTemplates,
+  users,
+  vendors,
+} from '../../db/schema/index.js';
+
+export interface RequestMeta {
+  ip?: string | null;
+  userAgent?: string | null;
+}
+
+export const dateStr = z.string().refine(isValidDateStr, '日期格式应为 YYYY-MM-DD');
+
+const boardFields = {
+  projectName: z.string().trim().min(1).max(200),
+  boardName: z.string().trim().min(1).max(200),
+  layerCount: z.coerce.number().int().min(1).max(100).nullish(),
+  boardSize: z.string().trim().max(50).nullish(),
+  componentCount: z.coerce.number().int().min(0).nullish(),
+  netCount: z.coerce.number().int().min(0).nullish(),
+  complexity: z.enum(['low', 'medium', 'high']).nullish(),
+  edaTool: z.string().trim().max(50).nullish(),
+  designRequirements: z.string().nullish(),
+  stackupRequirements: z.string().nullish(),
+};
+
+const commercialFields = {
+  priority: z.enum(['normal', 'urgent']).optional(),
+  orderAmountCents: z.coerce.number().int().min(0).nullish(),
+  costAmountCents: z.coerce.number().int().min(0).nullish(),
+  paymentStatus: z.enum(['unpaid', 'partial', 'paid']).optional(),
+  promisedDate: dateStr.nullish(),
+};
+
+export const orderCreateSchema = z.object({
+  customerId: z.coerce.number().int().positive(),
+  contactId: z.coerce.number().int().positive().nullish(),
+  ...boardFields,
+  ...commercialFields,
+  routingNeedsCustomerConfirm: z.boolean().optional(),
+  remark: z.string().nullish(),
+});
+
+/** 订单创建后不能换客户 */
+export const orderUpdateSchema = orderCreateSchema.omit({ customerId: true }).partial();
+
+export const orderListSchema = listQuerySchema.extend({
+  keyword: z.string().trim().optional(),
+  status: z.enum(ORDER_STATUSES).optional(),
+  stage: z.coerce.number().int().min(1).max(5).optional(),
+  customerId: z.coerce.number().int().positive().optional(),
+  salesOwnerId: z.coerce.number().int().positive().optional(),
+  pmOwnerId: z.coerce.number().int().positive().optional(),
+  vendorId: z.coerce.number().int().positive().optional(),
+  promisedFrom: dateStr.optional(),
+  promisedTo: dateStr.optional(),
+  overdue: boolQuery.optional(),
+  mine: boolQuery.optional(),
+  sort: z.enum(['created_desc', 'promised_asc', 'promised_desc']).default('created_desc'),
+});
+
+export const assignSchema = z.object({
+  vendorId: z.coerce.number().int().positive(),
+  pmOwnerId: z.coerce.number().int().positive(),
+  reviewerId: z.coerce.number().int().positive(),
+  /** 环节序号（字符串）到计划日期的映射；没给的环节按模板工期自动排 */
+  plannedDates: z.record(z.string(), dateStr).optional(),
+  routingNeedsCustomerConfirm: z.boolean().optional(),
+});
+
+export const reasonSchema = z.object({ reason: z.string().trim().min(1).max(500) });
+
+export type OrderCreateInput = z.infer<typeof orderCreateSchema>;
+export type OrderUpdateInput = z.infer<typeof orderUpdateSchema>;
+export type OrderListQuery = z.infer<typeof orderListSchema>;
+export type AssignInput = z.infer<typeof assignSchema>;
+
+export type OrderWarning = 'overdue' | 'due_soon' | 'ok' | 'none';
+
+const CLOSED_STATUSES: readonly string[] = ['completed', 'cancelled'];
+
+/** 销售自己可改的字段。派单、计划日期、设计成本等只有项目经理和管理员能改。 */
+const SALES_EDITABLE_FIELDS = new Set([
+  'contactId',
+  'projectName',
+  'boardName',
+  'layerCount',
+  'boardSize',
+  'componentCount',
+  'netCount',
+  'complexity',
+  'edaTool',
+  'designRequirements',
+  'stackupRequirements',
+  'priority',
+  'orderAmountCents',
+  'promisedDate',
+  'remark',
+]);
+
+export function orderWarning(
+  db: DbExecutor,
+  order: { status: string; promisedDate: string | null },
+): OrderWarning {
+  if (CLOSED_STATUSES.includes(order.status)) return 'none';
+  if (!order.promisedDate) return 'ok';
+
+  const daysLeft = diffDays(order.promisedDate, todayStr());
+  if (daysLeft < 0) return 'overdue';
+  if (daysLeft <= getConfigInt(db, 'due_soon_days', 2)) return 'due_soon';
+  return 'ok';
+}
+
+function presentOrder<T extends { orderAmountCents: number | null; costAmountCents: number | null }>(
+  order: T,
+  user: AuthUser,
+) {
+  return {
+    ...order,
+    orderAmountCents: hasPermission(user, 'order:view_amount') ? order.orderAmountCents : null,
+    costAmountCents: hasPermission(user, 'order:view_cost') ? order.costAmountCents : null,
+  };
+}
+
+function assertContactOfCustomer(db: DbExecutor, customerId: number, contactId: number) {
+  const contact = db
+    .select()
+    .from(contacts)
+    .where(and(eq(contacts.id, contactId), eq(contacts.customerId, customerId)))
+    .get();
+  if (!contact) throw badRequest('联系人不属于该客户');
+}
+
+function writeHistory(
+  tx: DbExecutor,
+  orderId: number,
+  stageId: number | null,
+  fromStatus: string | null,
+  toStatus: string,
+  action: string,
+  operatorId: number,
+  remark?: string,
+) {
+  tx.insert(stageHistories)
+    .values({
+      orderId,
+      orderStageId: stageId,
+      fromStatus,
+      toStatus,
+      action,
+      operatorId,
+      remark: remark ?? null,
+    })
+    .run();
+}
+
+export function loadOrder(db: DbExecutor, user: AuthUser, orderId: number) {
+  const order = db
+    .select()
+    .from(orders)
+    .where(and(eq(orders.id, orderId), eq(orders.isDeleted, false)))
+    .get();
+  if (!order) throw notFound('订单不存在');
+  assertOrderAccess(db, user, order);
+  return order;
+}
+
+export function listOrders(db: DbExecutor, user: AuthUser, query: OrderListQuery) {
+  const today = todayStr();
+  const conditions: (SQL | undefined)[] = [eq(orders.isDeleted, false), orderScope(db, user)];
+
+  if (query.status) conditions.push(eq(orders.status, query.status));
+  if (query.stage) conditions.push(eq(orders.currentStageSeq, query.stage));
+  if (query.customerId) conditions.push(eq(orders.customerId, query.customerId));
+  if (query.salesOwnerId) conditions.push(eq(orders.salesOwnerId, query.salesOwnerId));
+  if (query.pmOwnerId) conditions.push(eq(orders.pmOwnerId, query.pmOwnerId));
+  if (query.vendorId) conditions.push(eq(orders.vendorId, query.vendorId));
+  if (query.promisedFrom) conditions.push(gte(orders.promisedDate, query.promisedFrom));
+  if (query.promisedTo) conditions.push(lte(orders.promisedDate, query.promisedTo));
+  if (query.overdue) {
+    conditions.push(
+      and(lt(orders.promisedDate, today), notInArray(orders.status, ['completed', 'cancelled'])),
+    );
+  }
+  if (query.mine) {
+    conditions.push(
+      or(
+        eq(orders.salesOwnerId, user.id),
+        eq(orders.pmOwnerId, user.id),
+        eq(orders.reviewerId, user.id),
+      ),
+    );
+  }
+  if (query.keyword) {
+    const kw = `%${query.keyword}%`;
+    conditions.push(
+      or(
+        like(orders.orderNo, kw),
+        like(orders.projectName, kw),
+        like(orders.boardName, kw),
+        like(customers.name, kw),
+      ),
+    );
+  }
+  const where = and(...conditions);
+
+  const total =
+    db
+      .select({ value: count() })
+      .from(orders)
+      .leftJoin(customers, eq(orders.customerId, customers.id))
+      .where(where)
+      .get()?.value ?? 0;
+
+  const salesUser = alias(users, 'sales_user');
+  const pmUser = alias(users, 'pm_user');
+  const orderBy =
+    query.sort === 'promised_asc'
+      ? asc(orders.promisedDate)
+      : query.sort === 'promised_desc'
+        ? desc(orders.promisedDate)
+        : desc(orders.createdAt);
+
+  const rows = db
+    .select({
+      id: orders.id,
+      orderNo: orders.orderNo,
+      projectName: orders.projectName,
+      boardName: orders.boardName,
+      status: orders.status,
+      priority: orders.priority,
+      promisedDate: orders.promisedDate,
+      orderAmountCents: orders.orderAmountCents,
+      currentStageSeq: orders.currentStageSeq,
+      stageName: orderStages.name,
+      stageStatus: orderStages.status,
+      customerId: customers.id,
+      customerName: customers.name,
+      salesOwnerName: salesUser.realName,
+      pmOwnerName: pmUser.realName,
+      vendorName: vendors.name,
+      createdAt: orders.createdAt,
+    })
+    .from(orders)
+    .leftJoin(customers, eq(orders.customerId, customers.id))
+    .leftJoin(
+      orderStages,
+      and(eq(orderStages.orderId, orders.id), eq(orderStages.seq, orders.currentStageSeq)),
+    )
+    .leftJoin(salesUser, eq(orders.salesOwnerId, salesUser.id))
+    .leftJoin(pmUser, eq(orders.pmOwnerId, pmUser.id))
+    .leftJoin(vendors, eq(orders.vendorId, vendors.id))
+    .where(where)
+    .orderBy(orderBy, desc(orders.id))
+    .limit(query.pageSize)
+    .offset(offsetOf(query))
+    .all();
+
+  const showAmount = hasPermission(user, 'order:view_amount');
+  const items = rows.map((row) => ({
+    ...row,
+    orderAmountCents: showAmount ? row.orderAmountCents : null,
+    warning: orderWarning(db, row),
+  }));
+  return paged(items, total, query);
+}
+
+export function getOrderDetail(db: DbExecutor, user: AuthUser, orderId: number) {
+  const order = loadOrder(db, user, orderId);
+
+  const customer =
+    db
+      .select({
+        id: customers.id,
+        code: customers.code,
+        name: customers.name,
+        shortName: customers.shortName,
+      })
+      .from(customers)
+      .where(eq(customers.id, order.customerId))
+      .get() ?? null;
+
+  const contact = order.contactId
+    ? (db.select().from(contacts).where(eq(contacts.id, order.contactId)).get() ?? null)
+    : null;
+
+  const person = (id: number | null) =>
+    id
+      ? (db
+          .select({ id: users.id, realName: users.realName })
+          .from(users)
+          .where(eq(users.id, id))
+          .get() ?? null)
+      : null;
+
+  const vendor = order.vendorId
+    ? (db.select().from(vendors).where(eq(vendors.id, order.vendorId)).get() ?? null)
+    : null;
+
+  const stages = db
+    .select({
+      id: orderStages.id,
+      seq: orderStages.seq,
+      code: stageTemplates.code,
+      name: orderStages.name,
+      status: orderStages.status,
+      round: orderStages.round,
+      customerConfirmMode: orderStages.customerConfirmMode,
+      plannedDate: orderStages.plannedDate,
+      reviewerId: orderStages.reviewerId,
+      startedAt: orderStages.startedAt,
+      lastSubmittedAt: orderStages.lastSubmittedAt,
+      internalReviewedAt: orderStages.internalReviewedAt,
+      customerConfirmedAt: orderStages.customerConfirmedAt,
+      completedAt: orderStages.completedAt,
+      hasOpenIssues: orderStages.hasOpenIssues,
+      issueNote: orderStages.issueNote,
+      skipReason: orderStages.skipReason,
+      deliverables: stageTemplates.deliverables,
+      checklist: stageTemplates.checklist,
+    })
+    .from(orderStages)
+    .innerJoin(stageTemplates, eq(orderStages.templateId, stageTemplates.id))
+    .where(eq(orderStages.orderId, orderId))
+    .orderBy(asc(orderStages.seq))
+    .all();
+
+  return {
+    order: presentOrder(order, user),
+    warning: orderWarning(db, order),
+    customer,
+    contact,
+    salesOwner: person(order.salesOwnerId),
+    pmOwner: person(order.pmOwnerId),
+    reviewer: person(order.reviewerId),
+    vendor,
+    stages,
+  };
+}
+
+export function createOrder(
+  db: Db,
+  actor: AuthUser,
+  input: OrderCreateInput,
+  meta: RequestMeta,
+): number {
+  const customer = activeCustomer(db, input.customerId);
+  if (!customer) throw badRequest('客户不存在');
+  assertCustomerAccess(db, actor, customer);
+  if (input.contactId != null) assertContactOfCustomer(db, customer.id, input.contactId);
+
+  if (
+    (input.orderAmountCents != null || input.paymentStatus !== undefined) &&
+    !hasPermission(actor, 'order:view_amount')
+  ) {
+    throw forbidden('无权填写订单金额');
+  }
+  if (input.costAmountCents != null && !hasPermission(actor, 'order:view_cost')) {
+    throw forbidden('无权填写设计成本');
+  }
+
+  const templates = db
+    .select()
+    .from(stageTemplates)
+    .where(eq(stageTemplates.isActive, true))
+    .orderBy(asc(stageTemplates.seq))
+    .all();
+  if (templates.length === 0) throw new Error('缺少环节模板，请先执行种子数据');
+
+  return db.transaction((tx) => {
+    const datePart = todayStr().replace(/-/g, '');
+    const orderNo = `SO-${datePart}-${String(nextSequence(tx, `SO-${datePart}`)).padStart(3, '0')}`;
+
+    const inserted = tx
+      .insert(orders)
+      .values({
+        orderNo,
+        customerId: customer.id,
+        contactId: input.contactId ?? null,
+        projectName: input.projectName,
+        boardName: input.boardName,
+        layerCount: input.layerCount ?? null,
+        boardSize: input.boardSize ?? null,
+        componentCount: input.componentCount ?? null,
+        netCount: input.netCount ?? null,
+        complexity: input.complexity ?? null,
+        edaTool: input.edaTool ?? null,
+        designRequirements: input.designRequirements ?? null,
+        stackupRequirements: input.stackupRequirements ?? null,
+        priority: input.priority ?? 'normal',
+        orderAmountCents: input.orderAmountCents ?? null,
+        costAmountCents: input.costAmountCents ?? null,
+        paymentStatus: input.paymentStatus ?? 'unpaid',
+        promisedDate: input.promisedDate ?? null,
+        salesOwnerId: customer.salesOwnerId,
+        routingNeedsCustomerConfirm: input.routingNeedsCustomerConfirm ?? false,
+        remark: input.remark ?? null,
+        status: 'draft',
+        createdBy: actor.id,
+      })
+      .returning({ id: orders.id })
+      .get();
+
+    tx.insert(orderStages)
+      .values(
+        templates.map((template) => ({
+          orderId: inserted.id,
+          templateId: template.id,
+          seq: template.seq,
+          name: template.name,
+          customerConfirmMode: template.customerConfirmMode,
+        })),
+      )
+      .run();
+
+    writeHistory(tx, inserted.id, null, null, 'draft', 'create', actor.id);
+    writeAudit(tx, {
+      actorId: actor.id,
+      actorName: actor.realName,
+      action: 'order.create',
+      entityType: 'order',
+      entityId: inserted.id,
+      after: { orderNo, customerId: customer.id, projectName: input.projectName },
+      ...meta,
+    });
+    return inserted.id;
+  });
+}
+
+export function updateOrder(
+  db: Db,
+  actor: AuthUser,
+  orderId: number,
+  input: OrderUpdateInput,
+  meta: RequestMeta,
+): void {
+  const order = loadOrder(db, actor, orderId);
+  if (CLOSED_STATUSES.includes(order.status)) throw badRequest('订单已结束，不能修改');
+
+  const canManage = hasPermission(actor, 'order:assign');
+  const patch: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(input)) {
+    if (value === undefined) continue;
+
+    if (!canManage && !SALES_EDITABLE_FIELDS.has(key)) {
+      throw forbidden(`无权修改字段：${key}`);
+    }
+    if (key === 'costAmountCents' && !hasPermission(actor, 'order:view_cost')) {
+      throw forbidden('无权修改设计成本');
+    }
+    if (
+      (key === 'orderAmountCents' || key === 'paymentStatus') &&
+      !hasPermission(actor, 'order:view_amount')
+    ) {
+      throw forbidden('无权修改订单金额');
+    }
+    if (
+      key === 'promisedDate' &&
+      !canManage &&
+      order.status !== 'draft' &&
+      order.status !== 'pending_assign'
+    ) {
+      throw forbidden('派单后只有项目经理可以修改交期');
+    }
+    patch[key] = value;
+  }
+
+  if (Object.keys(patch).length === 0) return;
+  if (patch.contactId != null) assertContactOfCustomer(db, order.customerId, patch.contactId as number);
+
+  db.transaction((tx) => {
+    tx.update(orders).set(patch).where(eq(orders.id, orderId)).run();
+    writeAudit(tx, {
+      actorId: actor.id,
+      actorName: actor.realName,
+      action: 'order.update',
+      entityType: 'order',
+      entityId: orderId,
+      before: Object.fromEntries(Object.keys(patch).map((key) => [key, order[key as keyof typeof order]])),
+      after: patch,
+      ...meta,
+    });
+  });
+}
+
+export function submitOrder(db: Db, actor: AuthUser, orderId: number, meta: RequestMeta): void {
+  const order = loadOrder(db, actor, orderId);
+  if (order.status !== 'draft') throw badRequest('只有草稿状态的订单可以提交');
+
+  db.transaction((tx) => {
+    tx.update(orders).set({ status: 'pending_assign' }).where(eq(orders.id, orderId)).run();
+    writeHistory(tx, orderId, null, order.status, 'pending_assign', 'submit', actor.id);
+    writeAudit(tx, {
+      actorId: actor.id,
+      actorName: actor.realName,
+      action: 'order.submit',
+      entityType: 'order',
+      entityId: orderId,
+      ...meta,
+    });
+  });
+}
+
+/** 没给计划日期的环节按模板工期自动排：①② 可并行，之后依次顺延 */
+function computePlannedDates(
+  stages: { id: number; seq: number; defaultDays: number }[],
+  provided: Record<string, string> | undefined,
+) {
+  const start = todayStr();
+  let previous = start;
+  return stages.map((stage) => {
+    const explicit = provided?.[String(stage.seq)];
+    let plannedDate: string;
+    if (explicit) {
+      plannedDate = explicit;
+    } else if (stage.seq <= 2) {
+      plannedDate = addDays(start, stage.defaultDays);
+    } else {
+      plannedDate = addDays(previous, stage.defaultDays);
+    }
+    previous = stage.seq <= 2 ? maxDate(previous, plannedDate) : plannedDate;
+    return { id: stage.id, seq: stage.seq, plannedDate };
+  });
+}
+
+export function assignOrder(
+  db: Db,
+  actor: AuthUser,
+  orderId: number,
+  input: AssignInput,
+  meta: RequestMeta,
+): { warnings: string[] } {
+  const order = loadOrder(db, actor, orderId);
+  if (order.status !== 'pending_assign' && order.status !== 'in_progress') {
+    throw badRequest('当前状态不能派单');
+  }
+
+  const vendor = db
+    .select()
+    .from(vendors)
+    .where(
+      and(
+        eq(vendors.id, input.vendorId),
+        eq(vendors.isDeleted, false),
+        eq(vendors.status, 'active'),
+      ),
+    )
+    .get();
+  if (!vendor) throw badRequest('设计公司不存在或已停用');
+
+  for (const [label, personId] of [
+    ['项目经理', input.pmOwnerId],
+    ['审核人', input.reviewerId],
+  ] as const) {
+    const person = db
+      .select()
+      .from(users)
+      .where(and(eq(users.id, personId), eq(users.isDeleted, false), eq(users.status, 'active')))
+      .get();
+    if (!person) throw badRequest(`${label}不存在或已停用`);
+  }
+
+  const stages = db
+    .select({
+      id: orderStages.id,
+      seq: orderStages.seq,
+      status: orderStages.status,
+      defaultDays: stageTemplates.defaultDays,
+    })
+    .from(orderStages)
+    .innerJoin(stageTemplates, eq(orderStages.templateId, stageTemplates.id))
+    .where(eq(orderStages.orderId, orderId))
+    .orderBy(asc(orderStages.seq))
+    .all();
+
+  const planned = computePlannedDates(stages, input.plannedDates);
+  const firstOpen = stages.find(
+    (stage) => stage.status !== 'completed' && stage.status !== 'skipped',
+  );
+  const currentStageSeq = order.currentStageSeq ?? firstOpen?.seq ?? null;
+
+  const warnings: string[] = [];
+  const last = planned[planned.length - 1];
+  if (order.promisedDate && last && last.plannedDate > order.promisedDate) {
+    warnings.push(`环节 ${last.seq} 的计划日期 ${last.plannedDate} 晚于承诺交期 ${order.promisedDate}`);
+  }
+
+  db.transaction((tx) => {
+    tx.update(orders)
+      .set({
+        vendorId: input.vendorId,
+        pmOwnerId: input.pmOwnerId,
+        reviewerId: input.reviewerId,
+        routingNeedsCustomerConfirm:
+          input.routingNeedsCustomerConfirm ?? order.routingNeedsCustomerConfirm,
+        status: 'in_progress',
+        currentStageSeq,
+      })
+      .where(eq(orders.id, orderId))
+      .run();
+
+    for (const item of planned) {
+      tx.update(orderStages)
+        .set({ plannedDate: item.plannedDate, reviewerId: input.reviewerId })
+        .where(eq(orderStages.id, item.id))
+        .run();
+    }
+
+    writeHistory(tx, orderId, null, order.status, 'in_progress', 'assign', actor.id);
+    writeAudit(tx, {
+      actorId: actor.id,
+      actorName: actor.realName,
+      action: 'order.assign',
+      entityType: 'order',
+      entityId: orderId,
+      before: { vendorId: order.vendorId, pmOwnerId: order.pmOwnerId, reviewerId: order.reviewerId },
+      after: {
+        vendorId: input.vendorId,
+        pmOwnerId: input.pmOwnerId,
+        reviewerId: input.reviewerId,
+        plannedDates: Object.fromEntries(planned.map((item) => [item.seq, item.plannedDate])),
+      },
+      ...meta,
+    });
+  });
+
+  return { warnings };
+}
+
+export function suspendOrder(
+  db: Db,
+  actor: AuthUser,
+  orderId: number,
+  reason: string,
+  meta: RequestMeta,
+): void {
+  const order = loadOrder(db, actor, orderId);
+  if (order.status !== 'in_progress' && order.status !== 'pending_accept') {
+    throw badRequest('只有进行中或待验收的订单可以挂起');
+  }
+
+  db.transaction((tx) => {
+    tx.update(orders)
+      .set({ status: 'suspended', resumeStatus: order.status, suspendReason: reason })
+      .where(eq(orders.id, orderId))
+      .run();
+    writeHistory(tx, orderId, null, order.status, 'suspended', 'suspend', actor.id, reason);
+    writeAudit(tx, {
+      actorId: actor.id,
+      actorName: actor.realName,
+      action: 'order.suspend',
+      entityType: 'order',
+      entityId: orderId,
+      after: { reason },
+      ...meta,
+    });
+  });
+}
+
+export function resumeOrder(db: Db, actor: AuthUser, orderId: number, meta: RequestMeta): void {
+  const order = loadOrder(db, actor, orderId);
+  if (order.status !== 'suspended') throw badRequest('订单未处于挂起状态');
+  const resumeStatus = order.resumeStatus ?? 'in_progress';
+
+  db.transaction((tx) => {
+    tx.update(orders)
+      .set({ status: resumeStatus, resumeStatus: null })
+      .where(eq(orders.id, orderId))
+      .run();
+    writeHistory(tx, orderId, null, 'suspended', resumeStatus, 'resume', actor.id);
+    writeAudit(tx, {
+      actorId: actor.id,
+      actorName: actor.realName,
+      action: 'order.resume',
+      entityType: 'order',
+      entityId: orderId,
+      ...meta,
+    });
+  });
+}
+
+export function cancelOrder(
+  db: Db,
+  actor: AuthUser,
+  orderId: number,
+  reason: string,
+  meta: RequestMeta,
+): void {
+  const order = loadOrder(db, actor, orderId);
+  if (CLOSED_STATUSES.includes(order.status)) throw badRequest('订单已结束');
+
+  // 订单开始后只有管理员能取消
+  if (!hasRole(actor, 'admin') && order.status !== 'draft' && order.status !== 'pending_assign') {
+    throw forbidden('订单已开始，只有管理员可以取消');
+  }
+
+  db.transaction((tx) => {
+    tx.update(orders)
+      .set({ status: 'cancelled', cancelReason: reason, resumeStatus: null })
+      .where(eq(orders.id, orderId))
+      .run();
+    writeHistory(tx, orderId, null, order.status, 'cancelled', 'cancel', actor.id, reason);
+    writeAudit(tx, {
+      actorId: actor.id,
+      actorName: actor.realName,
+      action: 'order.cancel',
+      entityType: 'order',
+      entityId: orderId,
+      after: { reason },
+      ...meta,
+    });
+  });
+}
+
+export function getTimeline(db: DbExecutor, user: AuthUser, orderId: number) {
+  loadOrder(db, user, orderId);
+  const rows = db
+    .select({
+      id: stageHistories.id,
+      createdAt: stageHistories.createdAt,
+      action: stageHistories.action,
+      fromStatus: stageHistories.fromStatus,
+      toStatus: stageHistories.toStatus,
+      remark: stageHistories.remark,
+      stageSeq: orderStages.seq,
+      stageName: orderStages.name,
+      operatorName: users.realName,
+    })
+    .from(stageHistories)
+    .leftJoin(orderStages, eq(stageHistories.orderStageId, orderStages.id))
+    .leftJoin(users, eq(stageHistories.operatorId, users.id))
+    .where(eq(stageHistories.orderId, orderId))
+    .orderBy(desc(stageHistories.createdAt), desc(stageHistories.id))
+    .limit(200)
+    .all();
+  return { items: rows };
+}

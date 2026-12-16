@@ -8,6 +8,10 @@ import { AppError, errorHandler } from './core/errors.js';
 import { createDatabase, MIGRATIONS_FOLDER } from './db/index.js';
 import { seed } from './db/seed.js';
 import { authRoutes } from './modules/auth/routes.js';
+import { customerRoutes } from './modules/customer/routes.js';
+import { iamRoutes } from './modules/iam/routes.js';
+import { orderRoutes } from './modules/order/routes.js';
+import { vendorRoutes } from './modules/vendor/routes.js';
 
 export interface BuildAppOptions {
   dbPath?: string;
@@ -63,6 +67,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   app.get('/api/health', async () => ({ status: 'ok', time: new Date().toISOString() }));
   await app.register(authRoutes, { prefix: '/api/auth' });
+  await app.register(iamRoutes, { prefix: '/api' });
+  await app.register(customerRoutes, { prefix: '/api' });
+  await app.register(vendorRoutes, { prefix: '/api' });
+  await app.register(orderRoutes, { prefix: '/api' });
 
   return app;
 }

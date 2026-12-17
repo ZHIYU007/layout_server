@@ -15,6 +15,27 @@
       "when": 1797412699851,
       "tag": "0001_merge_pm_into_admin",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797479000450,
+      "tag": "0002_pale_energizer",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797479114935,
+      "tag": "0003_massive_magus",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797488274491,
+      "tag": "0004_drop_schematic_stage",
+      "breakpoints": true
     }
   ]
 }

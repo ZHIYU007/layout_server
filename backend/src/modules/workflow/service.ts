@@ -5,6 +5,7 @@ import { writeAudit } from '../../core/audit.js';
 import { badRequest, conflict, forbidden, notFound } from '../../core/errors.js';
 import { notify } from '../../core/notify.js';
 import { hasPermission, hasRole } from '../../core/rbac.js';
+import { dataScope } from '../../core/scope.js';
 import type { Db, DbExecutor } from '../../db/index.js';
 import {
   orderStages,
@@ -21,9 +22,12 @@ import { loadOrder, type RequestMeta } from '../order/service.js';
 import {
   bindAttachments,
   bindEvidence,
+  bindReviewAttachments,
   bindStageFiles,
+  designerVisibleFiles,
   listStageFiles,
   loadEvidenceFile,
+  reviewerVisibleFiles,
   unboundStageFiles,
 } from '../file/service.js';
 import { nextStageStatus, type StageContext, type StageStatus } from './state-machine.js';
@@ -38,7 +42,7 @@ export const submitSchema = z.object({
 export const findingInputSchema = z.object({
   severity: z.enum(['critical', 'major', 'minor']),
   content: z.string().trim().min(1).max(5000),
-  visibility: z.enum(['internal', 'customer', 'vendor']).optional(),
+  visibility: z.enum(['internal', 'customer', 'designer']).optional(),
   /** 事先上传的截图等附件 */
   attachmentFileIds: z.array(z.coerce.number().int().positive()).max(20).optional(),
 });
@@ -50,6 +54,10 @@ export const reviewSchema = z.object({
   hasOpenIssues: z.boolean().optional(),
   issueNote: z.string().trim().max(2000).nullish(),
   findings: z.array(findingInputSchema).max(100).optional(),
+  /** 审核说明的截图附件，事先上传，审核时一起绑定到审核记录 */
+  attachmentFileIds: z.array(z.coerce.number().int().positive()).max(20).optional(),
+  /** 退回时必填：给设计师的说明 */
+  designerNote: z.string().trim().max(5000).nullish(),
 });
 
 export const confirmSchema = z.object({
@@ -124,19 +132,89 @@ function stageContext(
   };
 }
 
-/** 管理员可提交任何环节；销售只能提交模板允许销售的环节（环节 ①） */
-function canSubmit(user: AuthUser, template: TemplateRow): boolean {
+/** 设计师自己负责的环节：整单的设计师，且环节由设计方提交（③④⑤） */
+function isOwnStage(user: AuthUser, order: OrderRow, template: TemplateRow): boolean {
+  return hasRole(user, 'designer') && order.designerId === user.id && template.submitRole === 'designer';
+}
+
+/** 管理员可提交任何环节；销售只能提交环节 ①；设计师只能提交自己订单里由设计方提交的环节 */
+function canSubmit(user: AuthUser, order: OrderRow, template: TemplateRow): boolean {
   if (!hasPermission(user, 'stage:submit')) return false;
   if (hasRole(user, 'admin')) return true;
-  return template.submitRole === 'sales' && hasRole(user, 'sales');
+  if (template.submitRole === 'sales') return hasRole(user, 'sales');
+  if (template.submitRole === 'designer') return isOwnStage(user, order, template);
+  return false;
+}
+
+/** 管理员可开始任何环节；设计师只能开始自己负责的环节 */
+function canStart(user: AuthUser, order: OrderRow, template: TemplateRow): boolean {
+  if (!hasPermission(user, 'stage:start')) return false;
+  if (hasRole(user, 'admin')) return true;
+  return isOwnStage(user, order, template);
+}
+
+/** 环节是否指派给该审核人。环节没有单独指定时看订单的默认审核人 */
+function isAssignedReviewer(user: AuthUser, stage: StageRow, order: OrderRow): boolean {
+  const reviewerId = stage.reviewerId ?? order.reviewerId;
+  return reviewerId !== null && reviewerId === user.id;
 }
 
 /** 审核人必须是该环节指定的人，管理员可以代审 */
 function canReview(user: AuthUser, stage: StageRow, order: OrderRow): boolean {
   if (!hasPermission(user, 'stage:review')) return false;
   if (hasRole(user, 'admin')) return true;
-  const reviewerId = stage.reviewerId ?? order.reviewerId;
-  return reviewerId !== null && reviewerId === user.id;
+  return isAssignedReviewer(user, stage, order);
+}
+
+/**
+ * 提意见、关闭意见：审核人只限自己负责的当前环节（待审核、整改中），上下游只读。
+ * 通过前所有意见都要关闭，所以关闭也只在当前环节做。
+ */
+function canRaiseFinding(user: AuthUser, stage: StageRow, order: OrderRow): boolean {
+  if (!hasPermission(user, 'finding:create') || !hasPermission(user, 'finding:close')) return false;
+  if (hasRole(user, 'admin')) return true;
+  return (
+    isAssignedReviewer(user, stage, order) &&
+    (stage.status === 'pending_review' || stage.status === 'rework')
+  );
+}
+
+type FindingRow = typeof reviewFindings.$inferSelect;
+
+/** 这个环节里谁能填写整改说明：管理员不限；销售限环节 ①；设计师限自己负责的环节 */
+function canResolveOnStage(user: AuthUser, order: OrderRow, template: TemplateRow): boolean {
+  if (!hasPermission(user, 'finding:resolve')) return false;
+  if (hasRole(user, 'admin')) return true;
+  if (hasRole(user, 'sales')) return template.submitRole === 'sales';
+  return isOwnStage(user, order, template);
+}
+
+/** 设计师只能处理对他可见的意见 */
+function canResolveFinding(
+  user: AuthUser,
+  order: OrderRow,
+  template: TemplateRow,
+  finding: FindingRow,
+): boolean {
+  if (!canResolveOnStage(user, order, template)) return false;
+  if (hasRole(user, 'admin') || hasRole(user, 'sales')) return true;
+  return finding.visibility === 'designer';
+}
+
+/** 序号在 seq 之前、还没完成或跳过的环节 */
+function unfinishedBefore(db: DbExecutor, orderId: number, seq: number): string[] {
+  return db
+    .select({ name: orderStages.name })
+    .from(orderStages)
+    .where(
+      and(
+        eq(orderStages.orderId, orderId),
+        lt(orderStages.seq, seq),
+        notInArray(orderStages.status, ['completed', 'skipped']),
+      ),
+    )
+    .all()
+    .map((row) => row.name);
 }
 
 /** 根据各环节状态回写订单的当前环节和订单状态 */
@@ -215,8 +293,21 @@ function latestSubmission(tx: DbExecutor, stage: StageRow) {
   return submission;
 }
 
-function stageLabel(order: OrderRow, stage: StageRow): string {
-  return `${order.orderNo} 环节 ${stage.seq}「${stage.name}」`;
+/**
+ * 环节在订单里的显示序号：排在它前面的环节数 + 1。
+ * 库里存的 seq 从 2 开始（原环节 ① 已取消），不能直接拿来显示。
+ */
+function stageNo(db: DbExecutor, stage: StageRow): number {
+  const row = db
+    .select({ value: count() })
+    .from(orderStages)
+    .where(and(eq(orderStages.orderId, stage.orderId), lt(orderStages.seq, stage.seq)))
+    .get();
+  return (row?.value ?? 0) + 1;
+}
+
+function stageLabel(db: DbExecutor, order: OrderRow, stage: StageRow): string {
+  return `${order.orderNo} 环节 ${stageNo(db, stage)}「${stage.name}」`;
 }
 
 function auditStageAction(
@@ -251,22 +342,13 @@ export function startStage(
   const { order, stage } = loadStage(db, actor, orderId, seq);
   assertOrderOperable(order);
 
-  // ①② 可同时进行；③ 及之后要求前面的环节都已完成或跳过
-  if (stage.seq >= 3) {
-    const blockers = db
-      .select({ name: orderStages.name })
-      .from(orderStages)
-      .where(
-        and(
-          eq(orderStages.orderId, order.id),
-          lt(orderStages.seq, stage.seq),
-          notInArray(orderStages.status, ['completed', 'skipped']),
-        ),
-      )
-      .all();
-    if (blockers.length > 0) {
-      throw badRequest(`前置环节未完成：${blockers.map((blocker) => blocker.name).join('、')}`);
-    }
+  const template = loadTemplate(db, stage);
+  if (!canStart(actor, order, template)) throw forbidden('无权开始该环节');
+
+  // 第一个环节可以直接开始；之后的环节要求前面的环节都已完成或跳过
+  const blockers = unfinishedBefore(db, order.id, stage.seq);
+  if (blockers.length > 0) {
+    throw badRequest(`前置环节未完成：${blockers.join('、')}`);
   }
 
   const next = nextStageStatus(stage.status, 'start', stageContext(order, stage));
@@ -315,17 +397,30 @@ export function submitStage(
   assertOrderOperable(order);
 
   const template = loadTemplate(db, stage);
-  if (!canSubmit(actor, template)) throw forbidden('无权提交该环节');
+  if (!canSubmit(actor, order, template)) throw forbidden('无权提交该环节');
 
-  // 整改后重新提交：每条意见都要先填写整改说明
+  // 最终交付：前面的环节全部完成后才能提交
+  if (stage.seq === 5) {
+    const blockers = unfinishedBefore(db, order.id, 5);
+    if (blockers.length > 0) {
+      throw badRequest(`设计评审过程尚未完成：${blockers.join('、')}`);
+    }
+  }
+
+  // 整改后重新提交：每条意见都要先填写整改说明。设计师看不到内部意见，只检查对他可见的
   if (stage.status === 'rework') {
+    const conditions = [
+      eq(reviewFindings.orderStageId, stage.id),
+      eq(reviewFindings.status, 'open'),
+    ];
+    if (!hasRole(actor, 'admin') && !hasRole(actor, 'sales')) {
+      conditions.push(eq(reviewFindings.visibility, 'designer'));
+    }
     const open =
       db
         .select({ value: count() })
         .from(reviewFindings)
-        .where(
-          and(eq(reviewFindings.orderStageId, stage.id), eq(reviewFindings.status, 'open')),
-        )
+        .where(and(...conditions))
         .get()?.value ?? 0;
     if (open > 0) throw badRequest(`还有 ${open} 条审核意见未填写整改说明`);
   }
@@ -382,7 +477,7 @@ export function submitStage(
       [stage.reviewerId ?? order.reviewerId],
       {
         type: 'stage.pending_review',
-        title: `待审核：${stageLabel(order, stage)}`,
+        title: `待审核：${stageLabel(tx, order, stage)}`,
         content: `第 ${round} 轮提交`,
         linkUrl: `/orders/${order.id}`,
       },
@@ -408,25 +503,22 @@ export function reviewStage(
 
   if (approve && newFindings.length > 0) throw badRequest('通过时不能附带审核意见');
   if (!approve && !input.reasonCategory) throw badRequest('退回时必须选择原因分类');
+  if (!approve && !input.designerNote) throw badRequest('退回时必须填写给设计师的说明');
 
   const existing = db
     .select({
       id: reviewFindings.id,
-      severity: reviewFindings.severity,
       status: reviewFindings.status,
     })
     .from(reviewFindings)
     .where(eq(reviewFindings.orderStageId, stage.id))
     .all();
 
+  // 通过前所有意见都要关闭：审核人只能在当前环节关闭意见，遗留的未关闭意见会没人处理
   if (approve) {
-    const blocking = existing.filter(
-      (finding) =>
-        finding.status !== 'closed' &&
-        (finding.severity === 'critical' || finding.severity === 'major'),
-    );
+    const blocking = existing.filter((finding) => finding.status !== 'closed');
     if (blocking.length > 0) {
-      throw badRequest(`还有 ${blocking.length} 条严重或致命意见未关闭，不能通过`);
+      throw badRequest(`还有 ${blocking.length} 条意见未关闭，不能通过`);
     }
   }
 
@@ -449,6 +541,7 @@ export function reviewStage(
         reviewerName: actor.realName,
         reasonCategory: approve ? null : (input.reasonCategory ?? null),
         comment: input.comment ?? null,
+        designerNote: input.designerNote ?? null,
         reviewedAt: new Date(),
       })
       .returning({ id: reviews.id })
@@ -463,13 +556,15 @@ export function reviewStage(
           reviewId: review.id,
           severity: finding.severity,
           content: finding.content,
-          visibility: finding.visibility ?? 'internal',
+          // 退回是退回给设计师，意见默认对他可见
+          visibility: finding.visibility ?? 'designer',
           createdBy: actor.id,
         })
         .returning({ id: reviewFindings.id })
         .get();
       bindAttachments(tx, order.id, finding.attachmentFileIds ?? [], created.id, review.id);
     }
+    bindReviewAttachments(tx, order.id, input.attachmentFileIds ?? [], review.id);
 
     const patch: Partial<typeof orderStages.$inferInsert> = {
       internalReviewedAt: new Date(),
@@ -496,13 +591,14 @@ export function reviewStage(
       reasonCategory: input.reasonCategory ?? null,
       findingsAdded: newFindings.length,
     });
+    // 通知里只放给设计师的说明，内部审核说明不外发
     notify(
       tx,
-      [order.pmOwnerId, submission.submittedBy],
+      [order.pmOwnerId, submission.submittedBy, order.designerId],
       {
         type: approve ? 'stage.approved' : 'stage.rejected',
-        title: `${approve ? '审核通过' : '审核退回'}：${stageLabel(order, stage)}`,
-        content: input.comment ?? undefined,
+        title: `${approve ? '审核通过' : '审核退回'}：${stageLabel(tx, order, stage)}`,
+        content: input.designerNote ?? undefined,
         linkUrl: `/orders/${order.id}`,
       },
       actor.id,
@@ -586,8 +682,19 @@ export function confirmStage(
       [order.pmOwnerId, order.salesOwnerId, stage.reviewerId ?? order.reviewerId],
       {
         type: confirmed ? 'stage.confirmed' : 'stage.customer_rejected',
-        title: `客户${confirmed ? '确认' : '退回'}：${stageLabel(order, stage)}`,
+        title: `客户${confirmed ? '确认' : '退回'}：${stageLabel(tx, order, stage)}`,
         content: input.comment ?? undefined,
+        linkUrl: `/orders/${order.id}`,
+      },
+      actor.id,
+    );
+    // 设计师只知道结果，看不到客户确认人、渠道和说明
+    notify(
+      tx,
+      [order.designerId],
+      {
+        type: confirmed ? 'stage.customer_confirmed' : 'stage.customer_rejected',
+        title: `客户已${confirmed ? '确认' : '退回'}：${stageLabel(tx, order, stage)}`,
         linkUrl: `/orders/${order.id}`,
       },
       actor.id,
@@ -605,6 +712,9 @@ export function createFinding(
   meta: RequestMeta,
 ) {
   const { order, stage } = loadStageById(db, actor, stageId);
+  if (!canRaiseFinding(actor, stage, order)) {
+    throw forbidden('只能对指派给自己的当前环节提意见');
+  }
 
   return db.transaction((tx) => {
     const created = tx
@@ -613,7 +723,8 @@ export function createFinding(
         orderStageId: stage.id,
         severity: input.severity,
         content: input.content,
-        visibility: input.visibility ?? 'internal',
+        // 审核人提的意见默认给设计师看；管理员自己记的默认仅内部
+        visibility: input.visibility ?? (hasRole(actor, 'admin') ? 'internal' : 'designer'),
         createdBy: actor.id,
       })
       .returning()
@@ -637,6 +748,9 @@ export function resolveFinding(
   const finding = db.select().from(reviewFindings).where(eq(reviewFindings.id, findingId)).get();
   if (!finding) throw notFound('审核意见不存在');
   const { order, stage } = loadStageById(db, actor, finding.orderStageId);
+  if (!canResolveFinding(actor, order, loadTemplate(db, stage), finding)) {
+    throw forbidden('无权填写该意见的整改说明');
+  }
   if (finding.status !== 'open') throw badRequest('该意见已处理，不能重复填写整改说明');
 
   return db.transaction((tx) => {
@@ -661,6 +775,9 @@ export function closeFinding(db: Db, actor: AuthUser, findingId: number, meta: R
   const finding = db.select().from(reviewFindings).where(eq(reviewFindings.id, findingId)).get();
   if (!finding) throw notFound('审核意见不存在');
   const { order, stage } = loadStageById(db, actor, finding.orderStageId);
+  if (!canRaiseFinding(actor, stage, order)) {
+    throw forbidden('只能关闭指派给自己的当前环节里的意见');
+  }
   if (finding.status === 'closed') throw badRequest('该意见已关闭');
 
   return db.transaction((tx) => {
@@ -681,7 +798,7 @@ export function closeFinding(db: Db, actor: AuthUser, findingId: number, meta: R
 function stagePermissions(user: AuthUser, order: OrderRow, stage: StageRow, template: TemplateRow) {
   const operable = order.status === 'in_progress' || order.status === 'pending_accept';
   return {
-    canStart: operable && stage.status === 'not_started' && hasPermission(user, 'stage:start'),
+    canStart: operable && stage.status === 'not_started' && canStart(user, order, template),
     canSkip:
       operable &&
       stage.status === 'not_started' &&
@@ -690,19 +807,57 @@ function stagePermissions(user: AuthUser, order: OrderRow, stage: StageRow, temp
     canSubmit:
       operable &&
       (stage.status === 'in_progress' || stage.status === 'rework') &&
-      canSubmit(user, template),
+      canSubmit(user, order, template),
     canReview: operable && stage.status === 'pending_review' && canReview(user, stage, order),
     canConfirm:
       operable && stage.status === 'pending_confirm' && hasPermission(user, 'stage:confirm'),
-    canCreateFinding: hasPermission(user, 'finding:create'),
-    canResolveFinding: hasPermission(user, 'finding:resolve'),
-    canCloseFinding: hasPermission(user, 'finding:close'),
+    canCreateFinding: canRaiseFinding(user, stage, order),
+    canResolveFinding: canResolveOnStage(user, order, template),
+    canCloseFinding: canRaiseFinding(user, stage, order),
+  };
+}
+
+type ReviewRow = typeof reviews.$inferSelect;
+
+/** 设计师看到的审核记录：只有结论、原因和给设计师的说明。内部审核说明不显示，客户确认记录不显示 */
+function reviewForDesigner(review: ReviewRow) {
+  return {
+    id: review.id,
+    submissionId: review.submissionId,
+    reviewType: review.reviewType,
+    decision: review.decision,
+    reviewerName: review.reviewerName,
+    channel: null,
+    reasonCategory: review.reasonCategory,
+    comment: null,
+    designerNote: review.designerNote,
+    evidenceFileId: null,
+    reviewedAt: review.reviewedAt,
+  };
+}
+
+/** 审核人看不到客户确认人、渠道、说明和凭证 */
+function reviewForReviewer(review: ReviewRow) {
+  if (review.reviewType !== 'customer') return review;
+  return {
+    id: review.id,
+    submissionId: review.submissionId,
+    reviewType: review.reviewType,
+    decision: review.decision,
+    reviewerName: null,
+    channel: null,
+    reasonCategory: null,
+    comment: null,
+    designerNote: null,
+    evidenceFileId: null,
+    reviewedAt: review.reviewedAt,
   };
 }
 
 export function getStageDetail(db: DbExecutor, user: AuthUser, stageId: number) {
   const { order, stage } = loadStageById(db, user, stageId);
   const template = loadTemplate(db, stage);
+  const scope = dataScope(db, user);
 
   const submissions = db
     .select({
@@ -749,6 +904,26 @@ export function getStageDetail(db: DbExecutor, user: AuthUser, stageId: number) 
     .orderBy(asc(reviewFindings.id))
     .all();
 
+  const stageFiles = listStageFiles(db, stageId);
+
+  // 设计师只看得到对他可见的意见、审核结论和文件
+  const visibleFindings =
+    scope === 'designer'
+      ? findingRows.filter((finding) => finding.visibility === 'designer')
+      : findingRows;
+  const visibleReviews =
+    scope === 'designer'
+      ? reviewRows.filter((review) => review.reviewType === 'internal').map(reviewForDesigner)
+      : scope === 'reviewer'
+        ? reviewRows.map(reviewForReviewer)
+        : reviewRows;
+  const visibleFiles =
+    scope === 'designer'
+      ? designerVisibleFiles(db, stageFiles)
+      : scope === 'reviewer'
+        ? reviewerVisibleFiles(stageFiles)
+        : stageFiles;
+
   return {
     stage: {
       ...stage,
@@ -764,9 +939,9 @@ export function getStageDetail(db: DbExecutor, user: AuthUser, stageId: number) 
       routingNeedsCustomerConfirm: order.routingNeedsCustomerConfirm,
     },
     submissions,
-    reviews: reviewRows,
-    findings: findingRows,
-    files: listStageFiles(db, stageId),
+    reviews: visibleReviews,
+    findings: visibleFindings,
+    files: visibleFiles,
     permissions: stagePermissions(user, order, stage, template),
   };
 }

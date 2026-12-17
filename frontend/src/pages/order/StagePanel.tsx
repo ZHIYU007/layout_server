@@ -17,7 +17,7 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useMutation } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { fileApi, orderApi } from '../../api';
 import { errorMessage } from '../../api/client';
 import { useAuth } from '../../auth';
@@ -35,16 +35,27 @@ import {
   SEVERITY_LABEL,
   STAGE_STATUS_COLOR,
   STAGE_STATUS_LABEL,
+  VISIBILITY_LABEL,
 } from '../../format';
-import type { FileItem, Finding, FindingStatus, Severity, StageDetail } from '../../types';
+import type {
+  FileItem,
+  Finding,
+  FindingStatus,
+  FindingVisibility,
+  Severity,
+  StageDetail,
+} from '../../types';
 
 interface Props {
   detail: StageDetail;
+  /** 环节的显示序号（从 1 开始连续编号），只用于标题 */
+  stageNo: number;
   onChanged: () => void;
 }
 
 interface RejectForm {
   reasonCategory: string;
+  designerNote: string;
   comment?: string;
 }
 
@@ -58,11 +69,13 @@ interface ConfirmForm {
 interface FindingForm {
   severity: Severity;
   content: string;
+  visibility: FindingVisibility;
 }
 
 /** 退回时的一条意见，内容和截图都先放在本地，提交时一起送出 */
 interface FindingDraft {
   severity: Severity;
+  visibility: FindingVisibility;
   content: string;
   attachments: FileItem[];
 }
@@ -77,7 +90,18 @@ const CONFIRM_MODE_LABEL: Record<string, string> = {
 const optionList = (labels: Record<string, string>) =>
   Object.entries(labels).map(([value, label]) => ({ value, label }));
 
-const newDraft = (): FindingDraft => ({ severity: 'major', content: '', attachments: [] });
+/** 意见的可见范围只提供这两档：对设计师可见、仅内部 */
+const VISIBILITY_OPTIONS: Record<string, string> = {
+  designer: VISIBILITY_LABEL.designer,
+  internal: VISIBILITY_LABEL.internal,
+};
+
+const newDraft = (visibility: FindingVisibility): FindingDraft => ({
+  severity: 'major',
+  visibility,
+  content: '',
+  attachments: [],
+});
 
 const isUnbound = (file: FileItem) =>
   file.submissionId === null && file.findingId === null && file.reviewId === null;
@@ -89,7 +113,33 @@ async function discard(files: FileItem[]) {
   }
 }
 
-export default function StagePanel({ detail, onChanged }: Props) {
+/** 截图附件：图片显示缩略图，其他类型给下载链接 */
+function AttachmentList({ files }: { files: FileItem[] }) {
+  return (
+    <Image.PreviewGroup>
+      <Space wrap size={4}>
+        {files.map((file) =>
+          isImageFile(file) ? (
+            <Image
+              key={file.id}
+              src={fileApi.url(file.id, 'preview')}
+              alt={file.originalName}
+              width={48}
+              height={48}
+              style={{ objectFit: 'cover' }}
+            />
+          ) : (
+            <a key={file.id} href={fileApi.url(file.id, 'download')}>
+              {file.originalName}
+            </a>
+          ),
+        )}
+      </Space>
+    </Image.PreviewGroup>
+  );
+}
+
+export default function StagePanel({ detail, stageNo, onChanged }: Props) {
   const { message } = App.useApp();
   const { user, has } = useAuth();
   const { stage, permissions, submissions, reviews, findings } = detail;
@@ -103,6 +153,7 @@ export default function StagePanel({ detail, onChanged }: Props) {
   const [hasOpenIssues, setHasOpenIssues] = useState(false);
   const [issueNote, setIssueNote] = useState('');
   const [reviewComment, setReviewComment] = useState('');
+  const [reviewAttachments, setReviewAttachments] = useState<FileItem[]>([]);
   const [skipOpen, setSkipOpen] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectFindings, setRejectFindings] = useState<FindingDraft[]>([]);
@@ -111,6 +162,16 @@ export default function StagePanel({ detail, onChanged }: Props) {
   const [findingOpen, setFindingOpen] = useState(false);
   const [findingAttachments, setFindingAttachments] = useState<FileItem[]>([]);
   const [resolveTarget, setResolveTarget] = useState<Finding | null>(null);
+
+  // 离开这个环节时，把审核说明里上传了但没用上的截图删掉
+  const reviewAttachmentsRef = useRef(reviewAttachments);
+  reviewAttachmentsRef.current = reviewAttachments;
+  useEffect(
+    () => () => {
+      void discard(reviewAttachmentsRef.current);
+    },
+    [],
+  );
 
   const [skipForm] = Form.useForm<{ reason: string }>();
   const [rejectForm] = Form.useForm<RejectForm>();
@@ -163,10 +224,12 @@ export default function StagePanel({ detail, onChanged }: Props) {
         orderApi.reviewStage(orderId, stage.seq, {
           decision: 'approved',
           comment: reviewComment || null,
+          attachmentFileIds: reviewAttachments.map((file) => file.id),
         }),
       {
         onSuccess: () => {
           setReviewComment('');
+          setReviewAttachments([]);
           message.success('审核通过');
         },
       },
@@ -189,7 +252,8 @@ export default function StagePanel({ detail, onChanged }: Props) {
 
   const openReject = () => {
     rejectForm.resetFields();
-    setRejectFindings([newDraft()]);
+    // 退回是退回给设计师，意见默认对他可见
+    setRejectFindings([newDraft('designer')]);
     setRejectOpen(true);
   };
 
@@ -219,17 +283,22 @@ export default function StagePanel({ detail, onChanged }: Props) {
               decision: 'rejected',
               reasonCategory: values.reasonCategory,
               comment: values.comment || null,
+              designerNote: values.designerNote,
               findings: rejectFindings.map((item) => ({
                 severity: item.severity,
                 content: item.content.trim(),
+                visibility: item.visibility,
                 attachmentFileIds: item.attachments.map((file) => file.id),
               })),
+              attachmentFileIds: reviewAttachments.map((file) => file.id),
             }),
           {
             onSuccess: () => {
               setRejectOpen(false);
               rejectForm.resetFields();
               setRejectFindings([]);
+              setReviewComment('');
+              setReviewAttachments([]);
               message.success('已退回');
             },
           },
@@ -286,7 +355,11 @@ export default function StagePanel({ detail, onChanged }: Props) {
 
   const openFinding = () => {
     findingForm.resetFields();
-    findingForm.setFieldsValue({ severity: 'minor' });
+    // 审核人提的意见默认给设计师看；管理员自己记的默认仅内部
+    findingForm.setFieldsValue({
+      severity: 'minor',
+      visibility: isAdmin ? 'internal' : 'designer',
+    });
     setFindingAttachments([]);
     setFindingOpen(true);
   };
@@ -345,34 +418,19 @@ export default function StagePanel({ detail, onChanged }: Props) {
     },
     { title: '意见', dataIndex: 'content' },
     {
+      title: '可见范围',
+      dataIndex: 'visibility',
+      width: 110,
+      render: (value: string) => <Tag>{VISIBILITY_LABEL[value] ?? value}</Tag>,
+    },
+    {
       title: '截图',
       key: 'attachments',
       width: 130,
       render: (_value, row) => {
         const attachments = files.filter((file) => file.findingId === row.id);
         if (attachments.length === 0) return '—';
-        return (
-          <Image.PreviewGroup>
-            <Space wrap size={4}>
-              {attachments.map((file) =>
-                isImageFile(file) ? (
-                  <Image
-                    key={file.id}
-                    src={fileApi.url(file.id, 'preview')}
-                    alt={file.originalName}
-                    width={48}
-                    height={48}
-                    style={{ objectFit: 'cover' }}
-                  />
-                ) : (
-                  <a key={file.id} href={fileApi.url(file.id, 'download')}>
-                    {file.originalName}
-                  </a>
-                ),
-              )}
-            </Space>
-          </Image.PreviewGroup>
-        );
+        return <AttachmentList files={attachments} />;
       },
     },
     {
@@ -426,7 +484,7 @@ export default function StagePanel({ detail, onChanged }: Props) {
       title={
         <Space>
           <span>
-            {stage.seq}. {stage.name}
+            {stageNo}. {stage.name}
           </span>
           <Tag color={STAGE_STATUS_COLOR[stage.status]}>{STAGE_STATUS_LABEL[stage.status]}</Tag>
           {stage.round > 0 && <Tag>第 {stage.round} 轮</Tag>}
@@ -606,12 +664,16 @@ export default function StagePanel({ detail, onChanged }: Props) {
       )}
 
       {permissions.canReview && (
-        <Card size="small" style={{ marginTop: 12 }} title="审核意见">
-          <Input.TextArea
-            rows={2}
-            placeholder="审核说明（选填）。需要指出问题时点「退回」，可在退回意见里直接粘贴截图"
+        <Card size="small" style={{ marginTop: 12 }} title="内部审核">
+          <CommentInput
+            orderId={orderId}
+            stageSeq={stage.seq}
             value={reviewComment}
-            onChange={(event) => setReviewComment(event.target.value)}
+            onChange={setReviewComment}
+            files={reviewAttachments}
+            onFilesChange={setReviewAttachments}
+            placeholder="审核说明（选填）。可直接粘贴截图；需要指出问题时点「退回」"
+            rows={2}
           />
         </Card>
       )}
@@ -661,6 +723,13 @@ export default function StagePanel({ detail, onChanged }: Props) {
           const evidenceFile = review.evidenceFileId
             ? files.find((file) => file.id === review.evidenceFileId)
             : undefined;
+          // 审核说明的截图：绑在审核记录上，不属于任何一条意见，也不是确认凭证
+          const attachments = files.filter(
+            (file) =>
+              file.reviewId === review.id &&
+              file.findingId === null &&
+              file.id !== review.evidenceFileId,
+          );
           return (
             <div key={review.id} style={{ marginBottom: 8 }}>
               <Space wrap>
@@ -688,7 +757,19 @@ export default function StagePanel({ detail, onChanged }: Props) {
                   </a>
                 )}
               </Space>
+              {review.designerNote && (
+                <div style={{ marginTop: 4 }}>
+                  <span style={{ color: '#999' }}>给设计师的说明：</span>
+                  {review.designerNote}
+                </div>
+              )}
               {review.comment && <div style={{ marginTop: 4 }}>{review.comment}</div>}
+              {attachments.length > 0 && (
+                <div style={{ marginTop: 4 }}>
+                  <span style={{ color: '#999' }}>截图：</span>
+                  <AttachmentList files={attachments} />
+                </div>
+              )}
             </div>
           );
         })
@@ -705,7 +786,7 @@ export default function StagePanel({ detail, onChanged }: Props) {
       />
 
       <Modal
-        title={`跳过环节 ${stage.seq}`}
+        title={`跳过环节 ${stageNo}`}
         open={skipOpen}
         onCancel={() => setSkipOpen(false)}
         onOk={submitSkip}
@@ -724,7 +805,7 @@ export default function StagePanel({ detail, onChanged }: Props) {
       </Modal>
 
       <Modal
-        title={`退回环节 ${stage.seq}`}
+        title={`退回环节 ${stageNo}`}
         open={rejectOpen}
         onCancel={cancelReject}
         onOk={submitReject}
@@ -740,6 +821,14 @@ export default function StagePanel({ detail, onChanged }: Props) {
             rules={[{ required: true, message: '请选择退回原因' }]}
           >
             <Select options={optionList(REASON_LABEL)} placeholder="选择原因" />
+          </Form.Item>
+          <Form.Item
+            name="designerNote"
+            label="给设计师的说明"
+            rules={[{ required: true, message: '请填写给设计师的说明' }]}
+            extra="设计师只看得到这一句和下面的意见，看不到补充说明"
+          >
+            <Input.TextArea rows={2} placeholder="如：电源模块离接口太远，请移到板边" />
           </Form.Item>
           <div style={{ marginBottom: 8, fontWeight: 500 }}>审核意见</div>
           {rejectFindings.map((draft, index) => (
@@ -758,6 +847,12 @@ export default function StagePanel({ detail, onChanged }: Props) {
                   value={draft.severity}
                   options={optionList(SEVERITY_LABEL)}
                   onChange={(value) => updateDraft(index, { severity: value })}
+                />
+                <Select
+                  style={{ width: 130 }}
+                  value={draft.visibility}
+                  options={optionList(VISIBILITY_OPTIONS)}
+                  onChange={(value) => updateDraft(index, { visibility: value })}
                 />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <CommentInput
@@ -789,7 +884,7 @@ export default function StagePanel({ detail, onChanged }: Props) {
           <Button
             type="dashed"
             block
-            onClick={() => setRejectFindings((list) => [...list, newDraft()])}
+            onClick={() => setRejectFindings((list) => [...list, newDraft('designer')])}
           >
             添加一条意见
           </Button>
@@ -800,7 +895,7 @@ export default function StagePanel({ detail, onChanged }: Props) {
       </Modal>
 
       <Modal
-        title={`代录客户确认 · 环节 ${stage.seq}`}
+        title={`代录客户确认 · 环节 ${stageNo}`}
         open={confirmOpen}
         onCancel={cancelConfirm}
         onOk={submitConfirm}
@@ -861,6 +956,9 @@ export default function StagePanel({ detail, onChanged }: Props) {
         <Form form={findingForm} name="finding" layout="vertical">
           <Form.Item name="severity" label="严重程度" rules={[{ required: true }]}>
             <Select options={optionList(SEVERITY_LABEL)} />
+          </Form.Item>
+          <Form.Item name="visibility" label="可见范围" rules={[{ required: true }]}>
+            <Select options={optionList(VISIBILITY_OPTIONS)} />
           </Form.Item>
           <Form.Item
             name="content"

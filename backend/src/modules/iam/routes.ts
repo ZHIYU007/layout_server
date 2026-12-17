@@ -36,6 +36,7 @@ const updateUserSchema = z.object({
   email: z.string().trim().max(100).nullish(),
   status: z.enum(['active', 'disabled']).optional(),
   password: z.string().min(8).max(200).optional(),
+  designerCompany: z.string().trim().max(200).nullish(),
 });
 
 const userListSchema = z.object({
@@ -140,6 +141,7 @@ export async function iamRoutes(app: FastifyInstance): Promise<void> {
           email: users.email,
           status: users.status,
           lastLoginAt: users.lastLoginAt,
+          designerCompany: users.designerCompany,
           createdAt: users.createdAt,
         })
         .from(users)
@@ -231,6 +233,7 @@ export async function iamRoutes(app: FastifyInstance): Promise<void> {
       if (body.phone !== undefined) patch.phone = body.phone ?? null;
       if (body.email !== undefined) patch.email = body.email ?? null;
       if (body.status !== undefined) patch.status = body.status;
+    if (body.designerCompany !== undefined) patch.designerCompany = body.designerCompany ?? null;
       if (body.password !== undefined) {
         patch.passwordHash = await hashPassword(body.password);
         patch.mustChangePassword = true;

@@ -22,7 +22,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Dayjs } from 'dayjs';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { fileApi, orderApi, userApi, vendorApi } from '../api';
+import { fileApi, orderApi, userApi } from '../api';
 import { errorMessage } from '../api/client';
 import { useAuth } from '../auth';
 import FileTable from '../components/FileTable';
@@ -40,14 +40,14 @@ import type { StageStatus } from '../types';
 import StagePanel from './order/StagePanel';
 
 interface AssignForm {
-  vendorId: number;
+  designerId: number;
   pmOwnerId: number;
   reviewerId: number;
+  /** 环节序号到审核人的映射，只填与默认审核人不同的环节 */
+  stageReviewers?: Record<string, number | undefined>;
   plannedDates?: Record<string, Dayjs>;
   routingNeedsCustomerConfirm?: boolean;
 }
-
-const STAGE_SEQS = [1, 2, 3, 4, 5];
 
 function stepStatus(status: StageStatus): 'wait' | 'process' | 'finish' | 'error' {
   if (status === 'completed' || status === 'skipped') return 'finish';
@@ -93,11 +93,6 @@ export default function OrderDetailPage() {
     enabled: enabled && tab === 'files',
   });
 
-  const vendorsQuery = useQuery({
-    queryKey: ['vendors', { page: 1, pageSize: 200 }],
-    queryFn: () => vendorApi.list({ page: 1, pageSize: 200 }),
-    enabled: assignOpen,
-  });
   const usersQuery = useQuery({
     queryKey: ['users'],
     queryFn: () => userApi.list(),
@@ -108,8 +103,11 @@ export default function OrderDetailPage() {
   const order = detail?.order;
 
   useEffect(() => {
-    if (order && selectedSeq === null) setSelectedSeq(order.currentStageSeq ?? 1);
-  }, [order, selectedSeq]);
+    const firstSeq = detail?.stages[0]?.seq;
+    if (order && selectedSeq === null && firstSeq !== undefined) {
+      setSelectedSeq(order.currentStageSeq ?? firstSeq);
+    }
+  }, [order, detail, selectedSeq]);
 
   const invalidate = () => {
     for (const key of ['order', 'order-stages', 'order-timeline', 'order-files']) {
@@ -128,14 +126,20 @@ export default function OrderDetailPage() {
   const assign = useMutation({
     mutationFn: (values: AssignForm) => {
       const plannedDates: Record<string, string> = {};
-      for (const seq of STAGE_SEQS) {
+      const reviewerIds: Record<string, number> = {};
+      for (const { seq } of detail?.stages ?? []) {
         const date = values.plannedDates?.[String(seq)];
         if (date) plannedDates[String(seq)] = date.format('YYYY-MM-DD');
+        const stageReviewer = values.stageReviewers?.[String(seq)];
+        if (stageReviewer && stageReviewer !== values.reviewerId) {
+          reviewerIds[String(seq)] = stageReviewer;
+        }
       }
       return orderApi.assign(orderId, {
-        vendorId: values.vendorId,
+        designerId: values.designerId,
         pmOwnerId: values.pmOwnerId,
         reviewerId: values.reviewerId,
+        reviewerIds: Object.keys(reviewerIds).length > 0 ? reviewerIds : undefined,
         plannedDates: Object.keys(plannedDates).length > 0 ? plannedDates : undefined,
         routingNeedsCustomerConfirm: values.routingNeedsCustomerConfirm ?? false,
       });
@@ -195,9 +199,18 @@ export default function OrderDetailPage() {
     activeUsers
       .filter((user) => user.roles.some((role) => roles.includes(role)))
       .map((user) => ({ value: user.id, label: user.realName }));
+  const designerOptions = activeUsers
+    .filter((user) => user.roles.includes('designer'))
+    .map((user) => ({
+      value: user.id,
+      label: user.designerCompany ? `${user.realName}（${user.designerCompany}）` : user.realName,
+    }));
 
   const stageDetails = stagesQuery.data?.items ?? [];
   const selectedStage = stageDetails.find((item) => item.stage.seq === selectedSeq);
+  // 显示序号按订单里环节的先后顺序从 1 开始编，不直接用库里的 seq
+  const stageNoOf = (seq: number | null) => detail.stages.findIndex((stage) => stage.seq === seq) + 1;
+  const selectedStageNo = stageNoOf(selectedSeq);
 
   const allFiles = filesQuery.data?.items ?? [];
   const isAdmin = user?.roles.includes('admin') ?? false;
@@ -240,10 +253,18 @@ export default function OrderDetailPage() {
           {canAssign && (
             <Button
               onClick={() => {
+                // 重新派单时，带出各环节单独指定的审核人
+                const stageReviewers: Record<string, number> = {};
+                for (const stage of detail.stages) {
+                  if (stage.reviewerId && stage.reviewerId !== order.reviewerId) {
+                    stageReviewers[String(stage.seq)] = stage.reviewerId;
+                  }
+                }
                 assignForm.setFieldsValue({
-                  vendorId: order.vendorId ?? undefined,
+                  designerId: order.designerId ?? undefined,
                   pmOwnerId: order.pmOwnerId ?? undefined,
                   reviewerId: order.reviewerId ?? undefined,
+                  stageReviewers,
                   routingNeedsCustomerConfirm: order.routingNeedsCustomerConfirm,
                 });
                 setAssignOpen(true);
@@ -306,11 +327,22 @@ export default function OrderDetailPage() {
       )}
 
       <Descriptions size="small" column={{ xs: 1, sm: 2, md: 3, lg: 4 }} bordered>
-        <Descriptions.Item label="客户">{detail.customer?.name ?? '—'}</Descriptions.Item>
-        <Descriptions.Item label="联系人">{detail.contact?.name ?? '—'}</Descriptions.Item>
-        <Descriptions.Item label="销售">{detail.salesOwner?.realName ?? '—'}</Descriptions.Item>
+        {/* 审核人和设计师看不到客户信息，设计师也看不到销售 */}
+        {detail.customer && (
+          <Descriptions.Item label="客户">{detail.customer.name}</Descriptions.Item>
+        )}
+        {detail.contact && (
+          <Descriptions.Item label="联系人">{detail.contact.name}</Descriptions.Item>
+        )}
+        {detail.salesOwner && (
+          <Descriptions.Item label="销售">{detail.salesOwner.realName}</Descriptions.Item>
+        )}
         <Descriptions.Item label="负责人">{detail.pmOwner?.realName ?? '—'}</Descriptions.Item>
-        <Descriptions.Item label="设计公司">{detail.vendor?.name ?? '—'}</Descriptions.Item>
+        <Descriptions.Item label="设计师">
+          {detail.designer
+            ? `${detail.designer.realName}${detail.designer.designerCompany ? `（${detail.designer.designerCompany}）` : ''}`
+            : '—'}
+        </Descriptions.Item>
         <Descriptions.Item label="审核人">{detail.reviewer?.realName ?? '—'}</Descriptions.Item>
         <Descriptions.Item label="承诺交期">{order.promisedDate ?? '—'}</Descriptions.Item>
         <Descriptions.Item label="项目名称">{order.projectName}</Descriptions.Item>
@@ -361,17 +393,25 @@ export default function OrderDetailPage() {
               <>
                 <Steps
                   size="small"
-                  current={(selectedSeq ?? 1) - 1}
-                  onChange={(index) => setSelectedSeq(index + 1)}
-                  items={detail.stages.map((stage) => ({
-                    title: `${stage.seq}. ${stage.name}`,
+                  current={Math.max(0, selectedStageNo - 1)}
+                  onChange={(index) => setSelectedSeq(detail.stages[index]?.seq ?? null)}
+                  items={detail.stages.map((stage, index) => ({
+                    title: `${index + 1}. ${stage.name}`,
                     subTitle: STAGE_STATUS_LABEL[stage.status],
                     status: stepStatus(stage.status),
                     description: stage.plannedDate ?? '未排期',
                   }))}
                 />
                 {stagesQuery.isLoading && <Spin style={{ display: 'block', margin: '40px auto' }} />}
-                {selectedStage && <StagePanel detail={selectedStage} onChanged={invalidate} />}
+                {selectedStage && (
+                  // key：切换环节时重建面板，输入内容和没提交的截图不带到别的环节
+                  <StagePanel
+                    key={selectedStage.stage.id}
+                    detail={selectedStage}
+                    stageNo={selectedStageNo}
+                    onChanged={invalidate}
+                  />
+                )}
               </>
             ),
           },
@@ -403,11 +443,11 @@ export default function OrderDetailPage() {
                     emptyText="暂无订单资料"
                   />
                 </Card>
-                {detail.stages.map((stage) => (
+                {detail.stages.map((stage, index) => (
                   <Card
                     key={stage.seq}
                     size="small"
-                    title={`${stage.seq}. ${stage.name}`}
+                    title={`${index + 1}. ${stage.name}`}
                     extra={
                       has('file:upload') && (
                         <FileUploader
@@ -447,7 +487,9 @@ export default function OrderDetailPage() {
                       <Space wrap>
                         <span>{formatDateTime(item.createdAt)}</span>
                         <Tag>{ACTION_LABEL[item.action] ?? item.action}</Tag>
-                        {item.stageSeq && <span>环节 {item.stageSeq}</span>}
+                        {item.stageSeq && stageNoOf(item.stageSeq) > 0 && (
+                          <span>环节 {stageNoOf(item.stageSeq)}</span>
+                        )}
                         <span>{item.operatorName ?? '—'}</span>
                       </Space>
                       {item.remark && <div style={{ color: '#666' }}>{item.remark}</div>}
@@ -467,22 +509,25 @@ export default function OrderDetailPage() {
         onOk={submitAssign}
         confirmLoading={assign.isPending}
         okText="确认派单"
-        width={640}
+        width={760}
       >
         <Form form={assignForm} layout="vertical">
           <Form.Item
-            name="vendorId"
-            label="设计公司"
-            rules={[{ required: true, message: '请选择设计公司' }]}
+            name="designerId"
+            label="设计师"
+            rules={[{ required: true, message: '请选择设计师' }]}
+            extra={
+              designerOptions.length === 0
+                ? '还没有设计师，请先到"用户"里新建一个设计师角色账号'
+                : undefined
+            }
           >
             <Select
               showSearch
               optionFilterProp="label"
-              loading={vendorsQuery.isLoading}
-              options={(vendorsQuery.data?.items ?? []).map((vendor) => ({
-                value: vendor.id,
-                label: `${vendor.name}（在手 ${vendor.activeOrderCount} 单）`,
-              }))}
+              loading={usersQuery.isLoading}
+              options={designerOptions}
+              placeholder="选择设计师"
             />
           </Form.Item>
           <Space size={16}>
@@ -501,23 +546,35 @@ export default function OrderDetailPage() {
               <Select style={{ width: 250 }} options={userOptions(['reviewer', 'admin'])} />
             </Form.Item>
           </Space>
-          <Form.Item label="各环节计划日期（留空则按模板工期自动排）">
-            <Space wrap>
-              {detail.stages.map((stage) => (
-                <Form.Item
-                  key={stage.seq}
-                  name={['plannedDates', String(stage.seq)]}
-                  label={`${stage.seq}. ${stage.name}`}
-                  style={{ marginBottom: 8 }}
-                >
-                  <DatePicker />
-                </Form.Item>
+          <Form.Item label="各环节计划日期与审核人（日期留空则按模板工期自动排，审核人留空则同默认）">
+            <Space wrap size={16}>
+              {detail.stages.map((stage, index) => (
+                <Space key={stage.seq} direction="vertical" size={4}>
+                  <Form.Item
+                    name={['plannedDates', String(stage.seq)]}
+                    label={`${index + 1}. ${stage.name}`}
+                    style={{ marginBottom: 4 }}
+                  >
+                    <DatePicker />
+                  </Form.Item>
+                  <Form.Item
+                    name={['stageReviewers', String(stage.seq)]}
+                    style={{ marginBottom: 8 }}
+                  >
+                    <Select
+                      allowClear
+                      placeholder="审核人：同默认"
+                      style={{ width: 180 }}
+                      options={userOptions(['reviewer', 'admin'])}
+                    />
+                  </Form.Item>
+                </Space>
               ))}
             </Space>
           </Form.Item>
           <Form.Item
             name="routingNeedsCustomerConfirm"
-            label="环节 ④ 布线完成需要客户确认"
+            label="布线完成需要客户确认"
             valuePropName="checked"
           >
             <Switch />

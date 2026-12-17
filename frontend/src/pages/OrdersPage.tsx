@@ -28,17 +28,17 @@ interface Filters {
 
 const INITIAL_FILTERS: Filters = { keyword: '', overdue: false, mine: false, page: 1, pageSize: 20 };
 
+// 筛选按库里的环节序号（seq）提交，界面上显示的序号从 1 开始
 const STAGE_OPTIONS = [
-  { value: 1, label: '① 原理图定稿确认' },
-  { value: 2, label: '② Layout 前数据确认' },
-  { value: 3, label: '③ 布局完成确认' },
-  { value: 4, label: '④ 布线完成确认' },
-  { value: 5, label: '⑤ 最终交付审核' },
+  { value: 2, label: '1. Layout 前数据确认' },
+  { value: 3, label: '2. 布局完成确认' },
+  { value: 4, label: '3. 布线完成确认' },
+  { value: 5, label: '4. 最终交付审核' },
 ];
 
 export default function OrdersPage() {
   const navigate = useNavigate();
-  const { has } = useAuth();
+  const { has, scope } = useAuth();
   const [filters, setFilters] = useState<Filters>(INITIAL_FILTERS);
 
   const query: OrderListQuery = {
@@ -70,7 +70,12 @@ export default function OrdersPage() {
         </a>
       ),
     },
-    { title: '客户', dataIndex: 'customerName', width: 150, ellipsis: true },
+    // 审核人和设计师看不到客户
+    ...(has('customer:view')
+      ? ([
+          { title: '客户', dataIndex: 'customerName', width: 150, ellipsis: true },
+        ] as ColumnsType<OrderListItem>)
+      : []),
     {
       title: '项目 / 板卡',
       key: 'board',
@@ -86,7 +91,7 @@ export default function OrdersPage() {
         row.stageName && row.stageStatus ? (
           <Space size={4}>
             <span>
-              {row.currentStageSeq}. {row.stageName}
+              {row.currentStageNo}. {row.stageName}
             </span>
             <Tag color={STAGE_STATUS_COLOR[row.stageStatus as StageStatus]}>
               {STAGE_STATUS_LABEL[row.stageStatus as StageStatus]}
@@ -119,14 +124,22 @@ export default function OrdersPage() {
         return tag ? <Tag color={tag.color}>{tag.text}</Tag> : null;
       },
     },
-    { title: '销售', dataIndex: 'salesOwnerName', width: 90, render: (value) => value ?? '—' },
-    {
-      title: '设计公司',
-      dataIndex: 'vendorName',
-      width: 130,
-      ellipsis: true,
-      render: (value) => value ?? '—',
-    },
+    // 设计师只看自己的订单，不需要销售和设计师两列
+    ...(scope !== 'designer'
+      ? ([
+          { title: '销售', dataIndex: 'salesOwnerName', width: 90, render: (value) => value ?? '—' },
+          {
+            title: '设计师',
+            key: 'designer',
+            width: 150,
+            ellipsis: true,
+            render: (_value, row) =>
+              row.designerName
+                ? `${row.designerName}${row.designerCompany ? `（${row.designerCompany}）` : ''}`
+                : '—',
+          },
+        ] as ColumnsType<OrderListItem>)
+      : []),
     {
       title: '加急',
       dataIndex: 'priority',
@@ -149,7 +162,7 @@ export default function OrdersPage() {
       <div className="filter-bar">
         <Input.Search
           allowClear
-          placeholder="订单号 / 项目 / 板卡 / 客户"
+          placeholder={has('customer:view') ? '订单号 / 项目 / 板卡 / 客户' : '订单号 / 项目 / 板卡'}
           style={{ width: 260 }}
           value={filters.keyword}
           onChange={(event) => setFilters((current) => ({ ...current, keyword: event.target.value }))}

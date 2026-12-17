@@ -19,7 +19,6 @@ import { fileRoutes } from './modules/file/routes.js';
 import { maxUploadBytes } from './modules/file/service.js';
 import { iamRoutes } from './modules/iam/routes.js';
 import { orderRoutes } from './modules/order/routes.js';
-import { vendorRoutes } from './modules/vendor/routes.js';
 import { workflowRoutes } from './modules/workflow/routes.js';
 
 export interface BuildAppOptions {
@@ -104,7 +103,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await app.register(authRoutes, { prefix: '/api/auth' });
   await app.register(iamRoutes, { prefix: '/api' });
   await app.register(customerRoutes, { prefix: '/api' });
-  await app.register(vendorRoutes, { prefix: '/api' });
   await app.register(orderRoutes, { prefix: '/api' });
   await app.register(workflowRoutes, { prefix: '/api' });
   await app.register(fileRoutes, { prefix: '/api' });

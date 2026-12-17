@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gte, like, lt, lte, notInArray, or, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, isNotNull, like, lt, lte, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { z } from 'zod';
 import type { AuthUser } from '../../core/auth.js';
@@ -12,7 +12,9 @@ import {
   activeCustomer,
   assertCustomerAccess,
   assertOrderAccess,
+  dataScope,
   orderScope,
+  type DataScope,
 } from '../../core/scope.js';
 import { nextSequence } from '../../core/sequence.js';
 import type { Db, DbExecutor } from '../../db/index.js';
@@ -22,10 +24,11 @@ import {
   ORDER_STATUSES,
   orderStages,
   orders,
+  roles,
   stageHistories,
   stageTemplates,
+  userRoles,
   users,
-  vendors,
 } from '../../db/schema/index.js';
 
 export interface RequestMeta {
@@ -75,7 +78,7 @@ export const orderListSchema = listQuerySchema.extend({
   customerId: z.coerce.number().int().positive().optional(),
   salesOwnerId: z.coerce.number().int().positive().optional(),
   pmOwnerId: z.coerce.number().int().positive().optional(),
-  vendorId: z.coerce.number().int().positive().optional(),
+  designerId: z.coerce.number().int().positive().optional(),
   promisedFrom: dateStr.optional(),
   promisedTo: dateStr.optional(),
   overdue: boolQuery.optional(),
@@ -84,9 +87,11 @@ export const orderListSchema = listQuerySchema.extend({
 });
 
 export const assignSchema = z.object({
-  vendorId: z.coerce.number().int().positive(),
+  designerId: z.coerce.number().int().positive(),
   pmOwnerId: z.coerce.number().int().positive(),
   reviewerId: z.coerce.number().int().positive(),
+  /** 环节序号（字符串）到审核人的映射；没给的环节用订单的默认审核人 */
+  reviewerIds: z.record(z.string(), z.coerce.number().int().positive()).optional(),
   /** 环节序号（字符串）到计划日期的映射；没给的环节按模板工期自动排 */
   plannedDates: z.record(z.string(), dateStr).optional(),
   routingNeedsCustomerConfirm: z.boolean().optional(),
@@ -135,15 +140,42 @@ export function orderWarning(
   return 'ok';
 }
 
-function presentOrder<T extends { orderAmountCents: number | null; costAmountCents: number | null }>(
-  order: T,
-  user: AuthUser,
-) {
+function presentOrder<
+  T extends {
+    orderAmountCents: number | null;
+    costAmountCents: number | null;
+    remark: string | null;
+    suspendReason: string | null;
+    cancelReason: string | null;
+  },
+>(order: T, user: AuthUser, scope: DataScope) {
   return {
     ...order,
     orderAmountCents: hasPermission(user, 'order:view_amount') ? order.orderAmountCents : null,
     costAmountCents: hasPermission(user, 'order:view_cost') ? order.costAmountCents : null,
+    // 设计师看不到订单备注和挂起、取消原因
+    remark: scope === 'designer' ? null : order.remark,
+    suspendReason: scope === 'designer' ? null : order.suspendReason,
+    cancelReason: scope === 'designer' ? null : order.cancelReason,
   };
+}
+
+/** 启用中的用户；给了角色代码时，还要求他至少有一个对应的角色 */
+function activeUser(db: DbExecutor, userId: number, roleCodes?: string[]) {
+  const user = db
+    .select()
+    .from(users)
+    .where(and(eq(users.id, userId), eq(users.isDeleted, false), eq(users.status, 'active')))
+    .get();
+  if (!user || !roleCodes) return user ?? null;
+
+  const owned = db
+    .select({ code: roles.code })
+    .from(userRoles)
+    .innerJoin(roles, eq(userRoles.roleId, roles.id))
+    .where(eq(userRoles.userId, userId))
+    .all();
+  return owned.some((row) => roleCodes.includes(row.code)) ? user : null;
 }
 
 function assertContactOfCustomer(db: DbExecutor, customerId: number, contactId: number) {
@@ -191,6 +223,7 @@ export function loadOrder(db: DbExecutor, user: AuthUser, orderId: number) {
 
 export function listOrders(db: DbExecutor, user: AuthUser, query: OrderListQuery) {
   const today = todayStr();
+  const scope = dataScope(db, user);
   const conditions: (SQL | undefined)[] = [eq(orders.isDeleted, false), orderScope(db, user)];
 
   if (query.status) conditions.push(eq(orders.status, query.status));
@@ -198,7 +231,7 @@ export function listOrders(db: DbExecutor, user: AuthUser, query: OrderListQuery
   if (query.customerId) conditions.push(eq(orders.customerId, query.customerId));
   if (query.salesOwnerId) conditions.push(eq(orders.salesOwnerId, query.salesOwnerId));
   if (query.pmOwnerId) conditions.push(eq(orders.pmOwnerId, query.pmOwnerId));
-  if (query.vendorId) conditions.push(eq(orders.vendorId, query.vendorId));
+  if (query.designerId) conditions.push(eq(orders.designerId, query.designerId));
   if (query.promisedFrom) conditions.push(gte(orders.promisedDate, query.promisedFrom));
   if (query.promisedTo) conditions.push(lte(orders.promisedDate, query.promisedTo));
   if (query.overdue) {
@@ -238,6 +271,7 @@ export function listOrders(db: DbExecutor, user: AuthUser, query: OrderListQuery
 
   const salesUser = alias(users, 'sales_user');
   const pmUser = alias(users, 'pm_user');
+  const designerUser = alias(users, 'designer_user');
   const orderBy =
     query.sort === 'promised_asc'
       ? asc(orders.promisedDate)
@@ -256,13 +290,18 @@ export function listOrders(db: DbExecutor, user: AuthUser, query: OrderListQuery
       promisedDate: orders.promisedDate,
       orderAmountCents: orders.orderAmountCents,
       currentStageSeq: orders.currentStageSeq,
+      // 显示序号：排在当前环节前面的环节数 + 1（库里的 seq 从 2 开始，不能直接显示）
+      currentStageNo: sql<number | null>`case when ${orders.currentStageSeq} is null then null else (
+        select count(*) + 1 from order_stages earlier
+        where earlier.order_id = ${orders.id} and earlier.seq < ${orders.currentStageSeq}
+      ) end`,
       stageName: orderStages.name,
       stageStatus: orderStages.status,
-      customerId: customers.id,
       customerName: customers.name,
       salesOwnerName: salesUser.realName,
       pmOwnerName: pmUser.realName,
-      vendorName: vendors.name,
+      designerName: designerUser.realName,
+      designerCompany: designerUser.designerCompany,
       createdAt: orders.createdAt,
     })
     .from(orders)
@@ -273,7 +312,7 @@ export function listOrders(db: DbExecutor, user: AuthUser, query: OrderListQuery
     )
     .leftJoin(salesUser, eq(orders.salesOwnerId, salesUser.id))
     .leftJoin(pmUser, eq(orders.pmOwnerId, pmUser.id))
-    .leftJoin(vendors, eq(orders.vendorId, vendors.id))
+    .leftJoin(designerUser, eq(orders.designerId, designerUser.id))
     .where(where)
     .orderBy(orderBy, desc(orders.id))
     .limit(query.pageSize)
@@ -281,8 +320,12 @@ export function listOrders(db: DbExecutor, user: AuthUser, query: OrderListQuery
     .all();
 
   const showAmount = hasPermission(user, 'order:view_amount');
+  // 审核人和设计师看不到客户信息；设计师也看不到销售
+  const hideCustomer = scope === 'reviewer' || scope === 'designer';
   const items = rows.map((row) => ({
     ...row,
+    customerName: hideCustomer ? null : row.customerName,
+    salesOwnerName: scope === 'designer' ? null : row.salesOwnerName,
     orderAmountCents: showAmount ? row.orderAmountCents : null,
     warning: orderWarning(db, row),
   }));
@@ -291,22 +334,27 @@ export function listOrders(db: DbExecutor, user: AuthUser, query: OrderListQuery
 
 export function getOrderDetail(db: DbExecutor, user: AuthUser, orderId: number) {
   const order = loadOrder(db, user, orderId);
+  const scope = dataScope(db, user);
+  // 审核人和设计师看不到客户信息
+  const hideCustomer = scope === 'reviewer' || scope === 'designer';
 
-  const customer =
-    db
-      .select({
-        id: customers.id,
-        code: customers.code,
-        name: customers.name,
-        shortName: customers.shortName,
-      })
-      .from(customers)
-      .where(eq(customers.id, order.customerId))
-      .get() ?? null;
+  const customer = hideCustomer
+    ? null
+    : (db
+        .select({
+          id: customers.id,
+          code: customers.code,
+          name: customers.name,
+          shortName: customers.shortName,
+        })
+        .from(customers)
+        .where(eq(customers.id, order.customerId))
+        .get() ?? null);
 
-  const contact = order.contactId
-    ? (db.select().from(contacts).where(eq(contacts.id, order.contactId)).get() ?? null)
-    : null;
+  const contact =
+    hideCustomer || !order.contactId
+      ? null
+      : (db.select().from(contacts).where(eq(contacts.id, order.contactId)).get() ?? null);
 
   const person = (id: number | null) =>
     id
@@ -317,8 +365,16 @@ export function getOrderDetail(db: DbExecutor, user: AuthUser, orderId: number) 
           .get() ?? null)
       : null;
 
-  const vendor = order.vendorId
-    ? (db.select().from(vendors).where(eq(vendors.id, order.vendorId)).get() ?? null)
+  const designer = order.designerId
+    ? (db
+        .select({
+          id: users.id,
+          realName: users.realName,
+          designerCompany: users.designerCompany,
+        })
+        .from(users)
+        .where(eq(users.id, order.designerId))
+        .get() ?? null)
     : null;
 
   const stages = db
@@ -350,14 +406,14 @@ export function getOrderDetail(db: DbExecutor, user: AuthUser, orderId: number) 
     .all();
 
   return {
-    order: presentOrder(order, user),
+    order: presentOrder(order, user, scope),
     warning: orderWarning(db, order),
     customer,
     contact,
-    salesOwner: person(order.salesOwnerId),
+    salesOwner: scope === 'designer' ? null : person(order.salesOwnerId),
     pmOwner: person(order.pmOwnerId),
     reviewer: person(order.reviewerId),
-    vendor,
+    designer,
     stages,
   };
 }
@@ -526,7 +582,7 @@ export function submitOrder(db: Db, actor: AuthUser, orderId: number, meta: Requ
   });
 }
 
-/** 没给计划日期的环节按模板工期自动排：①② 可并行，之后依次顺延 */
+/** 没给计划日期的环节按模板工期自动排：第一个环节从当天起算，之后依次顺延 */
 function computePlannedDates(
   stages: { id: number; seq: number; defaultDays: number }[],
   provided: Record<string, string> | undefined,
@@ -560,29 +616,12 @@ export function assignOrder(
     throw badRequest('当前状态不能派单');
   }
 
-  const vendor = db
-    .select()
-    .from(vendors)
-    .where(
-      and(
-        eq(vendors.id, input.vendorId),
-        eq(vendors.isDeleted, false),
-        eq(vendors.status, 'active'),
-      ),
-    )
-    .get();
-  if (!vendor) throw badRequest('设计公司不存在或已停用');
-
-  for (const [label, personId] of [
-    ['项目经理', input.pmOwnerId],
-    ['审核人', input.reviewerId],
-  ] as const) {
-    const person = db
-      .select()
-      .from(users)
-      .where(and(eq(users.id, personId), eq(users.isDeleted, false), eq(users.status, 'active')))
-      .get();
-    if (!person) throw badRequest(`${label}不存在或已停用`);
+  if (!activeUser(db, input.designerId, ['designer'])) {
+    throw badRequest('设计师不存在或已停用');
+  }
+  if (!activeUser(db, input.pmOwnerId)) throw badRequest('项目经理不存在或已停用');
+  if (!activeUser(db, input.reviewerId, ['reviewer', 'admin'])) {
+    throw badRequest('审核人不存在或已停用');
   }
 
   const stages = db
@@ -598,6 +637,17 @@ export function assignOrder(
     .orderBy(asc(orderStages.seq))
     .all();
 
+  // 环节可以单独指定审核人；没给的用订单的默认审核人
+  const stageReviewerIds = new Map<number, number>();
+  for (const [seq, reviewerId] of Object.entries(input.reviewerIds ?? {})) {
+    const stage = stages.find((item) => String(item.seq) === seq);
+    if (!stage) throw badRequest(`环节 ${seq} 不存在`);
+    if (!activeUser(db, reviewerId, ['reviewer', 'admin'])) {
+      throw badRequest('审核人不存在或已停用');
+    }
+    stageReviewerIds.set(stage.id, reviewerId);
+  }
+
   const planned = computePlannedDates(stages, input.plannedDates);
   const firstOpen = stages.find(
     (stage) => stage.status !== 'completed' && stage.status !== 'skipped',
@@ -607,13 +657,15 @@ export function assignOrder(
   const warnings: string[] = [];
   const last = planned[planned.length - 1];
   if (order.promisedDate && last && last.plannedDate > order.promisedDate) {
-    warnings.push(`环节 ${last.seq} 的计划日期 ${last.plannedDate} 晚于承诺交期 ${order.promisedDate}`);
+    warnings.push(
+      `环节 ${planned.length} 的计划日期 ${last.plannedDate} 晚于承诺交期 ${order.promisedDate}`,
+    );
   }
 
   db.transaction((tx) => {
     tx.update(orders)
       .set({
-        vendorId: input.vendorId,
+        designerId: input.designerId,
         pmOwnerId: input.pmOwnerId,
         reviewerId: input.reviewerId,
         routingNeedsCustomerConfirm:
@@ -626,7 +678,10 @@ export function assignOrder(
 
     for (const item of planned) {
       tx.update(orderStages)
-        .set({ plannedDate: item.plannedDate, reviewerId: input.reviewerId })
+        .set({
+          plannedDate: item.plannedDate,
+          reviewerId: stageReviewerIds.get(item.id) ?? input.reviewerId,
+        })
         .where(eq(orderStages.id, item.id))
         .run();
     }
@@ -638,11 +693,21 @@ export function assignOrder(
       action: 'order.assign',
       entityType: 'order',
       entityId: orderId,
-      before: { vendorId: order.vendorId, pmOwnerId: order.pmOwnerId, reviewerId: order.reviewerId },
+      before: {
+        designerId: order.designerId,
+        pmOwnerId: order.pmOwnerId,
+        reviewerId: order.reviewerId,
+      },
       after: {
-        vendorId: input.vendorId,
+        designerId: input.designerId,
         pmOwnerId: input.pmOwnerId,
         reviewerId: input.reviewerId,
+        stageReviewers: Object.fromEntries(
+          stages.map((stage) => [
+            stage.seq,
+            stageReviewerIds.get(stage.id) ?? input.reviewerId,
+          ]),
+        ),
         plannedDates: Object.fromEntries(planned.map((item) => [item.seq, item.plannedDate])),
       },
       ...meta,
@@ -739,6 +804,11 @@ export function cancelOrder(
 
 export function getTimeline(db: DbExecutor, user: AuthUser, orderId: number) {
   loadOrder(db, user, orderId);
+  const conditions: (SQL | undefined)[] = [eq(stageHistories.orderId, orderId)];
+  // 设计师只看环节的事件，不看订单级的派单、挂起、取消
+  if (dataScope(db, user) === 'designer') {
+    conditions.push(isNotNull(stageHistories.orderStageId));
+  }
   const rows = db
     .select({
       id: stageHistories.id,
@@ -754,7 +824,7 @@ export function getTimeline(db: DbExecutor, user: AuthUser, orderId: number) {
     .from(stageHistories)
     .leftJoin(orderStages, eq(stageHistories.orderStageId, orderStages.id))
     .leftJoin(users, eq(stageHistories.operatorId, users.id))
-    .where(eq(stageHistories.orderId, orderId))
+    .where(and(...conditions))
     .orderBy(desc(stageHistories.createdAt), desc(stageHistories.id))
     .limit(200)
     .all();

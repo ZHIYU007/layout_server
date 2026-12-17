@@ -5,7 +5,12 @@ export interface AuthUser {
   roles: string[];
   permissions: string[];
   mustChangePassword: boolean;
+  /** 设计师自己填写的设计公司 */
+  designerCompany: string | null;
 }
+
+/** 用户的数据范围，只用于界面提示；真正的过滤在后端 */
+export type UserScope = 'all' | 'sales' | 'reviewer' | 'designer';
 
 export interface Paged<T> {
   items: T[];
@@ -35,10 +40,15 @@ export type StageStatus =
 export type OrderWarning = 'overdue' | 'due_soon' | 'ok' | 'none';
 export type Severity = 'critical' | 'major' | 'minor';
 export type FindingStatus = 'open' | 'resolved' | 'closed';
+export type FindingVisibility = 'internal' | 'designer' | 'customer';
 
 export interface Person {
   id: number;
   realName: string;
+}
+
+export interface Designer extends Person {
+  designerCompany: string | null;
 }
 
 export interface OrderListItem {
@@ -51,13 +61,17 @@ export interface OrderListItem {
   promisedDate: string | null;
   orderAmountCents: number | null;
   currentStageSeq: number | null;
+  /** 当前环节的显示序号（从 1 开始连续编号） */
+  currentStageNo: number | null;
   stageName: string | null;
   stageStatus: StageStatus | null;
-  customerId: number;
-  customerName: string;
+  /** 审核人和设计师看不到客户 */
+  customerName: string | null;
+  /** 设计师看不到销售 */
   salesOwnerName: string | null;
   pmOwnerName: string | null;
-  vendorName: string | null;
+  designerName: string | null;
+  designerCompany: string | null;
   createdAt: string;
   warning: OrderWarning;
 }
@@ -85,7 +99,7 @@ export interface Order {
   salesOwnerId: number;
   pmOwnerId: number | null;
   reviewerId: number | null;
-  vendorId: number | null;
+  designerId: number | null;
   status: OrderStatus;
   currentStageSeq: number | null;
   resumeStatus: OrderStatus | null;
@@ -126,7 +140,7 @@ export interface OrderDetail {
   salesOwner: Person | null;
   pmOwner: Person | null;
   reviewer: Person | null;
-  vendor: Vendor | null;
+  designer: Designer | null;
   stages: StageSummary[];
 }
 
@@ -145,10 +159,12 @@ export interface Review {
   submissionId: number;
   reviewType: 'internal' | 'customer';
   decision: 'approved' | 'rejected';
-  reviewerName: string;
+  reviewerName: string | null;
   channel: string | null;
   reasonCategory: string | null;
   comment: string | null;
+  /** 退回时给设计师的说明 */
+  designerNote: string | null;
   evidenceFileId: number | null;
   reviewedAt: string;
 }
@@ -261,19 +277,6 @@ export interface Contact {
   remark: string | null;
 }
 
-export interface Vendor {
-  id: number;
-  code: string;
-  name: string;
-  contactName: string | null;
-  contactPhone: string | null;
-  contactEmail: string | null;
-  capabilities: string | null;
-  status: 'active' | 'inactive';
-  remark: string | null;
-  activeOrderCount: number;
-}
-
 export interface UserItem {
   id: number;
   username: string;
@@ -282,6 +285,7 @@ export interface UserItem {
   email: string | null;
   status: 'active' | 'disabled';
   lastLoginAt: string | null;
+  designerCompany: string | null;
   createdAt: string;
   roles: string[];
 }

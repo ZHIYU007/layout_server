@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { eq, notInArray, sql } from 'drizzle-orm';
 import { hashPassword } from '../core/password.js';
 import type { Db } from './index.js';
 import {
@@ -40,8 +40,6 @@ export const PERMISSIONS = [
   { code: 'file:download', name: '下载与预览文件', module: '文件' },
   { code: 'file:delete', name: '删除本人未提交文件', module: '文件' },
   { code: 'file:restore', name: '恢复回收站文件', module: '文件' },
-  { code: 'vendor:view', name: '查看设计公司', module: '设计公司' },
-  { code: 'vendor:manage', name: '维护设计公司', module: '设计公司' },
   { code: 'report:view', name: '查看统计', module: '统计' },
   { code: 'system:users', name: '管理用户', module: '系统' },
   { code: 'system:roles', name: '管理角色权限', module: '系统' },
@@ -79,16 +77,14 @@ export const ROLES = [
       'file:upload',
       'file:download',
       'file:delete',
-      'vendor:view',
       'report:view',
     ],
   },
   {
     code: 'reviewer',
     name: '审核工程师',
-    description: '审核各环节提交物',
+    description: '审核指派给自己的环节',
     permissions: [
-      'customer:view',
       'order:view',
       'stage:review',
       'finding:create',
@@ -96,30 +92,29 @@ export const ROLES = [
       'file:upload',
       'file:download',
       'file:delete',
-      'vendor:view',
+    ],
+  },
+  {
+    code: 'designer',
+    name: '设计师',
+    description: '完成分配给自己的订单的设计工作',
+    permissions: [
+      'order:view',
+      'stage:start',
+      'stage:submit',
+      'finding:resolve',
+      'file:upload',
+      'file:download',
+      'file:delete',
     ],
   },
 ] as const;
 
-/** 5 个审核点的模板，内容见《02 第一期详细设计》第 5 章 */
+/**
+ * 4 个审核点的模板，内容见《02 第一期详细设计》第 5 章。
+ * 序号从 2 开始：原环节 ① 原理图定稿确认已取消，序号保留是为了不改动已有订单和现有逻辑。
+ */
 export const STAGE_TEMPLATES = [
-  {
-    code: 'schematic_confirm',
-    seq: 1,
-    name: '原理图定稿确认',
-    description: '客户提供原理图，我方核对，客户确认定稿',
-    submitRole: 'sales',
-    customerConfirmMode: 'required',
-    defaultDays: 2,
-    deliverables: ['原理图源文件', '原理图 PDF'],
-    checklist: [
-      '是客户定稿版本，版本号与日期已标注',
-      '与项目需求一致，无缺页',
-      '器件封装齐全，Layout 可实现',
-      'ERC 无致命错误',
-      '疑问已向客户提出并得到答复',
-    ],
-  },
   {
     code: 'data_check',
     seq: 2,
@@ -142,8 +137,8 @@ export const STAGE_TEMPLATES = [
     code: 'placement',
     seq: 3,
     name: '布局完成确认',
-    description: '设计公司完成布局，PM 代为提交',
-    submitRole: 'admin',
+    description: '设计师完成布局并提交',
+    submitRole: 'designer',
     customerConfirmMode: 'required',
     defaultDays: 7,
     deliverables: ['PCB 文件', '布局图', '3D 预览图'],
@@ -161,8 +156,8 @@ export const STAGE_TEMPLATES = [
     code: 'routing',
     seq: 4,
     name: '布线完成确认',
-    description: '设计公司完成布线，PM 代为提交',
-    submitRole: 'admin',
+    description: '设计师完成布线并提交',
+    submitRole: 'designer',
     customerConfirmMode: 'optional',
     defaultDays: 7,
     deliverables: ['PCB 文件', 'DRC 报告'],
@@ -179,8 +174,8 @@ export const STAGE_TEMPLATES = [
     code: 'delivery',
     seq: 5,
     name: '最终交付审核',
-    description: '内部终审后交付客户，客户验收确认',
-    submitRole: 'admin',
+    description: '设计师提交交付包，内部终审后交付客户，客户验收确认',
+    submitRole: 'designer',
     customerConfirmMode: 'required',
     defaultDays: 2,
     deliverables: [
@@ -287,6 +282,12 @@ export async function seed(db: Db, options: SeedOptions = {}): Promise<SeedResul
           checklist: sql`excluded.checklist_json`,
         },
       })
+      .run();
+
+    // 不在清单里的模板（如已取消的环节 ①）停用：新订单不再生成，已有订单的环节实例不受影响
+    tx.update(stageTemplates)
+      .set({ isActive: false })
+      .where(notInArray(stageTemplates.code, STAGE_TEMPLATES.map((t) => t.code)))
       .run();
 
     tx.insert(sysConfigs)

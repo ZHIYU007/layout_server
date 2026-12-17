@@ -57,6 +57,13 @@ export default function UsersPage() {
     { title: '用户名', dataIndex: 'username', width: 140 },
     { title: '姓名', dataIndex: 'realName', width: 140 },
     {
+      title: '设计公司',
+      dataIndex: 'designerCompany',
+      width: 160,
+      ellipsis: true,
+      render: (value) => value ?? '—',
+    },
+    {
       title: '角色',
       dataIndex: 'roles',
       width: 220,

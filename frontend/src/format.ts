@@ -109,6 +109,14 @@ export const ROLE_LABEL: Record<string, string> = {
   admin: '管理员',
   sales: '销售',
   reviewer: '审核工程师',
+  designer: '设计师',
+};
+
+/** 审核意见的可见范围 */
+export const VISIBILITY_LABEL: Record<string, string> = {
+  internal: '仅内部',
+  designer: '对设计师可见',
+  customer: '对客户可见',
 };
 
 /** 表格的空状态文案。这个版本的 Ant Design 表格不读语言包里的空状态，需要显式指定 */

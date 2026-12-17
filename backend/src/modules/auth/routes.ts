@@ -1,9 +1,11 @@
+import { eq } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { config } from '../../config.js';
 import { currentUser } from '../../core/auth.js';
 import { writeAudit } from '../../core/audit.js';
 import { AppError, badRequest, forbidden, unauthorized } from '../../core/errors.js';
+import { users } from '../../db/schema/index.js';
 import { changePassword, login, recordLogin } from './service.js';
 
 const COOKIE_NAME = 'oms_token';
@@ -26,6 +28,10 @@ const loginSchema = z.object({
 const passwordSchema = z.object({
   oldPassword: z.string().min(1).max(200),
   newPassword: z.string().min(8).max(200),
+});
+
+const profileSchema = z.object({
+  designerCompany: z.string().trim().max(200).nullish(),
 });
 
 function requestMeta(request: FastifyRequest) {
@@ -115,6 +121,26 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       action: 'auth.password.changed',
       entityType: 'user',
       entityId: user.id,
+      ...requestMeta(request),
+    });
+    return { ok: true };
+  });
+
+  /** 设计师填写自己的设计公司。只是个展示字段，不参与权限 */
+  app.put('/profile', { preHandler: [app.authenticate] }, async (request) => {
+    const { designerCompany } = profileSchema.parse(request.body);
+    const user = currentUser(request);
+    if (!user.roles.includes('designer')) throw forbidden('只有设计师可以填写设计公司');
+
+    const value = designerCompany || null;
+    app.db.update(users).set({ designerCompany: value }).where(eq(users.id, user.id)).run();
+    writeAudit(app.db, {
+      actorId: user.id,
+      actorName: user.realName,
+      action: 'auth.profile.update',
+      entityType: 'user',
+      entityId: user.id,
+      after: { designerCompany: value },
       ...requestMeta(request),
     });
     return { ok: true };

@@ -13,8 +13,8 @@ import LoginPage from './pages/LoginPage';
 import OrderDetailPage from './pages/OrderDetailPage';
 import OrderNewPage from './pages/OrderNewPage';
 import OrdersPage from './pages/OrdersPage';
+import ProfilePage from './pages/ProfilePage';
 import UsersPage from './pages/UsersPage';
-import VendorsPage from './pages/VendorsPage';
 
 dayjs.locale('zh-cn');
 
@@ -83,8 +83,8 @@ export default function App() {
                   <Route path="/orders/new" element={<OrderNewPage />} />
                   <Route path="/orders/:id" element={<OrderDetailPage />} />
                   <Route path="/customers" element={<CustomersPage />} />
-                  <Route path="/vendors" element={<VendorsPage />} />
                   <Route path="/users" element={<UsersPage />} />
+                  <Route path="/profile" element={<ProfilePage />} />
                   <Route path="*" element={<NotFoundPage />} />
                 </Route>
               </Routes>

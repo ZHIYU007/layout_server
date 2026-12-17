@@ -4,6 +4,7 @@ import type {
   FileCategory,
   FileItem,
   Finding,
+  FindingVisibility,
   OrderDetail,
   OrderListItem,
   Paged,
@@ -12,7 +13,6 @@ import type {
   StageDetail,
   TimelineItem,
   UserItem,
-  Vendor,
 } from '../types';
 import { request, upload } from './client';
 
@@ -25,6 +25,12 @@ export const authApi = {
     request<{ ok: boolean }>('/auth/password', {
       method: 'PUT',
       body: { oldPassword, newPassword },
+    }),
+  /** 设计师填写自己的设计公司 */
+  updateProfile: (designerCompany: string | null) =>
+    request<{ ok: boolean }>('/auth/profile', {
+      method: 'PUT',
+      body: { designerCompany },
     }),
 };
 
@@ -41,7 +47,7 @@ export interface OrderListQuery extends Record<string, QueryValue> {
 export interface FindingInput {
   severity: 'critical' | 'major' | 'minor';
   content: string;
-  visibility?: 'internal' | 'customer' | 'vendor';
+  visibility?: FindingVisibility;
   /** 事先上传的截图等附件 */
   attachmentFileIds?: number[];
 }
@@ -112,14 +118,6 @@ export const customerApi = {
     request<{ customer: Customer }>('/customers', { method: 'POST', body }),
   update: (id: number, body: object) =>
     request<{ customer: Customer }>(`/customers/${id}`, { method: 'PUT', body }),
-};
-
-export const vendorApi = {
-  list: (query: Record<string, QueryValue>) => request<Paged<Vendor>>('/vendors', { query }),
-  create: (body: object) =>
-    request<{ vendor: Vendor }>('/vendors', { method: 'POST', body }),
-  update: (id: number, body: object) =>
-    request<{ vendor: Vendor }>(`/vendors/${id}`, { method: 'PUT', body }),
 };
 
 export const userApi = {

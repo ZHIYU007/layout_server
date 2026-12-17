@@ -11,6 +11,8 @@ export interface AuthUser {
   roles: string[];
   permissions: string[];
   mustChangePassword: boolean;
+  /** 设计师自己填写的设计公司 */
+  designerCompany: string | null;
 }
 
 declare module 'fastify' {
@@ -28,6 +30,7 @@ declare module 'fastify' {
 const ALLOWED_WHEN_PASSWORD_CHANGE_REQUIRED = new Set([
   '/api/auth/me',
   '/api/auth/password',
+  '/api/auth/profile',
   '/api/auth/logout',
 ]);
 
@@ -74,6 +77,7 @@ export function makeAuthenticate(db: Db) {
       roles: roleRows.map((row) => row.code),
       permissions: permissionRows.map((row) => row.code),
       mustChangePassword: user.mustChangePassword,
+      designerCompany: user.designerCompany,
     };
 
     const path = request.url.split('?')[0] ?? '';

@@ -11,6 +11,7 @@ import { writeAudit } from '../../core/audit.js';
 import { getConfigInt } from '../../core/config.js';
 import { AppError, badRequest, conflict, forbidden, notFound } from '../../core/errors.js';
 import { hasRole } from '../../core/rbac.js';
+import { dataScope } from '../../core/scope.js';
 import type { FileStorage } from '../../core/storage.js';
 import type { Db, DbExecutor } from '../../db/index.js';
 import {
@@ -20,6 +21,7 @@ import {
   reviewFindings,
   reviews,
   stageSubmissions,
+  stageTemplates,
   users,
 } from '../../db/schema/index.js';
 import { loadOrder, type RequestMeta } from '../order/service.js';
@@ -141,9 +143,42 @@ function queryFiles(db: DbExecutor, where: SQL | undefined): FileDto[] {
 
 export function listOrderFiles(db: DbExecutor, user: AuthUser, orderId: number) {
   loadOrder(db, user, orderId);
+  const items = queryFiles(db, and(eq(files.orderId, orderId), eq(files.isDeleted, false)));
+  const scope = dataScope(db, user);
   return {
-    items: queryFiles(db, and(eq(files.orderId, orderId), eq(files.isDeleted, false))),
+    items:
+      scope === 'designer'
+        ? designerVisibleFiles(db, items)
+        : scope === 'reviewer'
+          ? reviewerVisibleFiles(items)
+          : items,
   };
+}
+
+/** 审核人看不到客户确认凭证：截图里可能有客户信息 */
+export function reviewerVisibleFiles<T extends { category: FileCategory }>(list: T[]): T[] {
+  return list.filter((file) => file.category !== 'evidence');
+}
+
+/** 设计师能看到的文件：输入资料、交付物、审核说明的截图、对设计师可见意见的截图 */
+function designerCanSee(
+  db: DbExecutor,
+  file: { category: FileCategory; findingId: number | null },
+): boolean {
+  if (file.category === 'evidence' || file.category === 'other') return false;
+  if (file.findingId === null) return true;
+  const finding = db
+    .select({ visibility: reviewFindings.visibility })
+    .from(reviewFindings)
+    .where(eq(reviewFindings.id, file.findingId))
+    .get();
+  return finding?.visibility === 'designer';
+}
+
+export function designerVisibleFiles<
+  T extends { category: FileCategory; findingId: number | null },
+>(db: DbExecutor, list: T[]): T[] {
+  return list.filter((file) => designerCanSee(db, file));
 }
 
 /**
@@ -182,6 +217,9 @@ export function loadFile(db: DbExecutor, user: AuthUser, fileId: number) {
   const file = db.select().from(files).where(eq(files.id, fileId)).get();
   if (!file || file.isDeleted) throw notFound('文件不存在');
   const order = loadOrder(db, user, file.orderId);
+  const scope = dataScope(db, user);
+  if (scope === 'designer' && !designerCanSee(db, file)) throw notFound('文件不存在');
+  if (scope === 'reviewer' && file.category === 'evidence') throw notFound('文件不存在');
   return { file, order };
 }
 
@@ -282,6 +320,23 @@ export async function uploadFiles(
         .where(and(eq(orderStages.orderId, orderId), eq(orderStages.seq, input.stageSeq)))
         .get() ?? null;
     if (!stage) throw notFound('环节不存在');
+  }
+
+  // 设计师只能往自己负责的环节上传交付物和整改截图
+  if (dataScope(db, actor) === 'designer') {
+    if (category !== 'deliverable' && category !== 'attachment') {
+      throw forbidden('设计师只能上传交付物和整改截图');
+    }
+    const template = stage
+      ? db
+          .select({ submitRole: stageTemplates.submitRole })
+          .from(stageTemplates)
+          .where(eq(stageTemplates.id, stage.templateId))
+          .get()
+      : null;
+    if (!stage || template?.submitRole !== 'designer') {
+      throw forbidden('只能上传到自己负责的环节');
+    }
   }
 
   const maxBytes = maxUploadBytes(db);
@@ -502,10 +557,34 @@ export function bindAttachments(
   if (rows.length !== unique.length) throw badRequest('附件不存在');
   for (const row of rows) {
     if (row.category !== 'attachment') throw badRequest('附件类别不正确');
-    if (row.findingId !== null) throw badRequest('附件已关联到其他审核意见');
+    if (row.findingId !== null || row.reviewId !== null) throw badRequest('附件已关联到其他记录');
   }
 
   tx.update(files).set({ findingId, reviewId }).where(inArray(files.id, unique)).run();
+}
+
+/** 把事先上传的截图绑定到内部审核记录上（审核说明的附件，不关联具体意见） */
+export function bindReviewAttachments(
+  tx: DbExecutor,
+  orderId: number,
+  fileIds: number[],
+  reviewId: number,
+): void {
+  const unique = [...new Set(fileIds)];
+  if (unique.length === 0) return;
+
+  const rows = tx
+    .select()
+    .from(files)
+    .where(and(eq(files.orderId, orderId), inArray(files.id, unique), eq(files.isDeleted, false)))
+    .all();
+  if (rows.length !== unique.length) throw badRequest('附件不存在');
+  for (const row of rows) {
+    if (row.category !== 'attachment') throw badRequest('附件类别不正确');
+    if (row.findingId !== null || row.reviewId !== null) throw badRequest('附件已关联到其他记录');
+  }
+
+  tx.update(files).set({ reviewId }).where(inArray(files.id, unique)).run();
 }
 
 /** 客户确认凭证：必须是本订单的凭证类文件，且还没被其他确认记录使用 */

@@ -59,7 +59,7 @@ describe('用户与角色', () => {
     expect((await api(app, 'GET', '/api/users', cookie)).statusCode).toBe(403);
   });
 
-  it('角色列表包含 3 个角色，权限点齐全', async () => {
+  it('角色列表包含 4 个角色，没有设计公司相关权限', async () => {
     const cookie = await loginAs(app, sales1);
     const res = await api(app, 'GET', '/api/roles', cookie);
     expect(res.statusCode).toBe(200);
@@ -67,12 +67,50 @@ describe('用户与角色', () => {
       'admin',
       'sales',
       'reviewer',
+      'designer',
     ]);
-    expect(res.json().permissions.length).toBeGreaterThan(30);
+    const codes = res.json().permissions.map((p: { code: string }) => p.code);
+    expect(codes.length).toBeGreaterThan(30);
+    expect(codes.some((code: string) => code.startsWith('vendor:'))).toBe(false);
 
-    const salesRole = res.json().items.find((r: { code: string }) => r.code === 'sales');
-    expect(salesRole.permissions).toContain('order:create');
-    expect(salesRole.permissions).not.toContain('system:users');
+    const byCode = new Map<string, string[]>(
+      res.json().items.map((r: { code: string; permissions: string[] }) => [r.code, r.permissions]),
+    );
+    expect(byCode.get('sales')).toContain('order:create');
+    expect(byCode.get('sales')).not.toContain('system:users');
+    // 审核人看不到客户
+    expect(byCode.get('reviewer')).not.toContain('customer:view');
+    expect(byCode.get('reviewer')).toContain('stage:review');
+    expect(byCode.get('designer')).toHaveLength(7);
+    expect(byCode.get('designer')).toEqual(
+      expect.arrayContaining([
+        'order:view',
+        'stage:start',
+        'stage:submit',
+        'finding:resolve',
+        'file:upload',
+        'file:download',
+        'file:delete',
+      ]),
+    );
+  });
+
+  it('设计师可以填写自己的设计公司，其他角色不能', async () => {
+    const designer = await createUser(app, 'designer01', ['designer']);
+    const cookie = await loginAs(app, designer);
+    const res = await api(app, 'PUT', '/api/auth/profile', cookie, {
+      designerCompany: '某某设计工作室',
+    });
+    expect(res.statusCode).toBe(200);
+
+    const me = await api(app, 'GET', '/api/auth/me', cookie);
+    expect(me.json().user.designerCompany).toBe('某某设计工作室');
+
+    const salesCookie = await loginAs(app, sales1);
+    const denied = await api(app, 'PUT', '/api/auth/profile', salesCookie, {
+      designerCompany: 'x',
+    });
+    expect(denied.statusCode).toBe(403);
   });
 
   it('不能停用自己，停用后该账号无法登录', async () => {
@@ -191,25 +229,5 @@ describe('客户', () => {
     const res = await api(app, 'DELETE', '/api/customers/2', cookie);
     expect(res.statusCode).toBe(200);
     expect((await api(app, 'GET', '/api/customers/2', cookie)).statusCode).toBe(404);
-  });
-});
-
-describe('设计公司', () => {
-  it('管理员可以新增设计公司，销售只能查看', async () => {
-    const pmCookie = await loginAs(app, admin);
-    const created = await api(app, 'POST', '/api/vendors', pmCookie, {
-      name: '某某设计',
-      contactName: '赵工',
-      capabilities: '4-8 层板，Allegro',
-    });
-    expect(created.statusCode).toBe(201);
-    expect(created.json().vendor.code).toBe('V-001');
-
-    const salesCookie = await loginAs(app, sales1);
-    expect((await api(app, 'POST', '/api/vendors', salesCookie, { name: '越权' })).statusCode).toBe(403);
-
-    const list = await api(app, 'GET', '/api/vendors', salesCookie);
-    expect(list.json().total).toBe(1);
-    expect(list.json().items[0].activeOrderCount).toBe(0);
   });
 });

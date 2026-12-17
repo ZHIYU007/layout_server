@@ -12,6 +12,8 @@ export const users = sqliteTable(
     email: text('email', { length: 100 }),
     status: text('status', { enum: ['active', 'disabled'] }).notNull().default('active'),
     mustChangePassword: integer('must_change_password', { mode: 'boolean' }).notNull().default(false),
+    /** 设计师自己填写的设计公司，只用于展示，不参与权限 */
+    designerCompany: text('designer_company', { length: 200 }),
     lastLoginAt: integer('last_login_at', { mode: 'timestamp_ms' }),
     isDeleted: integer('is_deleted', { mode: 'boolean' }).notNull().default(false),
     ...timestamps(),

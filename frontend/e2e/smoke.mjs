@@ -7,6 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 
 const NEW_PASSWORD = 'E2e@654321';
+const DESIGNER_PASSWORD = 'Design@123456';
+const DESIGNER_NEW_PASSWORD = 'Design@654321';
 const OUT = path.resolve(import.meta.dirname, 'shots');
 
 /** 走一遍主要流程，返回 0 表示全部通过 */
@@ -55,17 +57,23 @@ export async function runSmoke(options = {}) {
   // 关闭后的弹窗内容还留在页面上，所以只取当前可见的弹窗
   const clickModalButton = (name) =>
     buttonWithText(page.locator('.ant-modal:visible .ant-modal-content'), name).click();
-  const chooseOption = async (fieldId, optionText) => {
+  const chooseOption = async (fieldId, optionText, { close = false } = {}) => {
     await page.locator(`#${fieldId}`).click();
     // 只在当前展开的下拉里找选项：上一个下拉收起时，它的选项还在页面上并且在移动
-    const option = page
-      .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')
+    const dropdown = page.locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden)');
+    const option = dropdown
+      .locator('.ant-select-item-option')
       .filter({ hasText: optionText })
       .first();
     await option.waitFor({ state: 'visible' });
     // 下拉展开有动画，等它停稳再点
     await page.waitForTimeout(300);
     await option.click();
+    if (close && (await dropdown.count()) > 0) {
+      // 多选下拉选完不会自己收起，会盖住弹窗底部的按钮，点一下弹窗标题把它关掉
+      await page.locator('.ant-modal:visible .ant-modal-title').click();
+      await dropdown.first().waitFor({ state: 'hidden' });
+    }
   };
   // 向输入框派发一次带图片的粘贴事件，等同于用户按 Ctrl+V 粘贴截图。
   // 同一订单里内容相同的文件会被判为重复，所以每次画的内容不一样。
@@ -101,6 +109,30 @@ export async function runSmoke(options = {}) {
       .locator('xpath=following-sibling::div[1]//img[starts-with(@alt, "截图-")]');
   const tag = (text) => page.locator('.ant-tag').filter({ hasText: new RegExp(`^${text}$`) });
 
+  const login = async (username, password) => {
+    await page.getByPlaceholder('用户名').fill(username);
+    await page.getByPlaceholder('密码').fill(password);
+    await clickButton('登录');
+  };
+  const logout = async () => {
+    await clickButton('退出');
+    await page.waitForURL('**/login');
+  };
+  /** 从订单列表打开第一张订单 */
+  const openOrder = async () => {
+    await page.getByRole('menuitem', { name: '订单' }).click();
+    await page.waitForURL('**/orders');
+    await page.locator('a', { hasText: /^SO-/ }).first().click();
+    await page.waitForURL(/\/orders\/\d+$/);
+  };
+  /** 在步骤条上选中某个环节 */
+  const selectStage = async (seq) => {
+    await page.locator('.ant-steps-item-title').filter({ hasText: `${seq}. ` }).first().click();
+  };
+  const expectMissing = async (locator, message) => {
+    if ((await locator.count()) > 0) throw new Error(message);
+  };
+
   const steps = [];
   const step = async (name, fn) => {
     try {
@@ -121,9 +153,7 @@ export async function runSmoke(options = {}) {
     });
 
     await step('首次登录强制改密', async () => {
-      await page.getByPlaceholder('用户名').fill('admin');
-      await page.getByPlaceholder('密码').fill(ADMIN_PASSWORD);
-      await clickButton('登录');
+      await login('admin', ADMIN_PASSWORD);
       await page.waitForURL('**/change-password');
       await visible('首次登录请先修改初始密码');
       await shot('02-change-password');
@@ -146,13 +176,16 @@ export async function runSmoke(options = {}) {
       await shot('04-customers');
     });
 
-    await step('新增设计公司', async () => {
-      await page.getByRole('menuitem', { name: '设计公司' }).click();
-      await page.waitForURL('**/vendors');
-      await clickButton('新增设计公司');
-      await page.getByLabel('名称', { exact: true }).fill('某某设计');
+    await step('新建设计师账号', async () => {
+      await page.getByRole('menuitem', { name: '用户' }).click();
+      await page.waitForURL('**/users');
+      await clickButton('新建用户');
+      await page.getByPlaceholder('登录用的账号').fill('designer01');
+      await page.locator('#realName').fill('王设计');
+      await page.locator('#password').fill(DESIGNER_PASSWORD);
+      await chooseOption('roles', '设计师', { close: true });
       await clickButton('创建');
-      await visible('某某设计');
+      await visible('王设计');
     });
 
     await step('新建订单并提交', async () => {
@@ -166,6 +199,13 @@ export async function runSmoke(options = {}) {
       await page.locator('#promisedDate').click();
       await page.keyboard.type('2026-12-31');
       await page.keyboard.press('Enter');
+      // 新建时就可以选文件，保存订单时一并上传为订单资料
+      await page.locator('input[type="file"]').first().setInputFiles({
+        name: '需求说明.pdf',
+        mimeType: 'application/pdf',
+        buffer: Buffer.from('%PDF-1.4 requirement'),
+      });
+      await visible('需求说明.pdf');
       await clickButton('保存并提交');
       await page.waitForURL(/\/orders\/\d+$/);
       await visible('待派单');
@@ -174,7 +214,7 @@ export async function runSmoke(options = {}) {
 
     await step('派单', async () => {
       await clickButton('派单');
-      await chooseOption('vendorId', '某某设计');
+      await chooseOption('designerId', '王设计');
       await chooseOption('pmOwnerId', '系统管理员');
       await chooseOption('reviewerId', '系统管理员');
       await clickButton('确认派单');
@@ -182,7 +222,7 @@ export async function runSmoke(options = {}) {
       await shot('06-assigned');
     });
 
-    await step('环节 ① 开始并上传交付物后提交', async () => {
+    await step('环节 1 开始并上传交付物后提交', async () => {
       await clickButton('开始');
       await visible('提交审核');
       // 没上传交付物时提交按钮不可用
@@ -190,75 +230,169 @@ export async function runSmoke(options = {}) {
         throw new Error('未上传交付物时提交按钮应当不可用');
       }
       await page.locator('input[type="file"]').first().setInputFiles({
-        name: '原理图.pdf',
-        mimeType: 'application/pdf',
-        buffer: Buffer.from('%PDF-1.4 e2e'),
+        name: '输入核对表.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        buffer: Buffer.from('xlsx e2e'),
       });
-      await visible('原理图.pdf');
-      await page.getByPlaceholder('提交说明（选填）').fill('客户已提供定稿原理图');
+      await visible('输入核对表.xlsx');
+      await page.getByPlaceholder('提交说明（选填）').fill('输入资料已核对');
       await shot('07-uploaded');
       await clickButton('提交审核');
       await tag('待审核').first().waitFor({ state: 'visible' });
     });
 
-    await step('退回：在意见里直接粘贴截图', async () => {
-      await clickButton('退回');
-      await page.getByPlaceholder('意见内容').fill('U3 封装与 datasheet 不一致');
-      await pasteImage('.ant-modal textarea[placeholder="意见内容"]');
-      await pastedShot('.ant-modal textarea[placeholder="意见内容"]').waitFor({ state: 'visible' });
-      await chooseOption('reject_reasonCategory', '设计错误');
-      await shot('08-reject-paste');
-      await clickModalButton('退回');
-      await tag('整改中').first().waitFor({ state: 'visible' });
-      await visible('U3 封装与 datasheet 不一致');
-      // 意见下方能看到刚才粘贴的截图
-      await page.locator('img[alt^="截图-"]').first().waitFor({ state: 'visible' });
-      await shot('09-rework');
+    await step('环节 1 审核通过（说明里粘贴截图）', async () => {
+      await page.getByPlaceholder(/审核说明/).fill('输入资料齐全，可以开始布局');
+      // 审核说明里可以直接粘贴截图，通过后显示在这条审核记录下面
+      await pasteImage('textarea[placeholder*="审核说明"]', { text: '审核截图', color: '#fa8c16' });
+      await pastedShot('textarea[placeholder*="审核说明"]').waitFor({ state: 'visible' });
+      await shot('08-review-screenshot');
+      await clickButton('通过');
+      // 没有缺项，不需要客户确认
+      await tag('已完成').first().waitFor({ state: 'visible' });
+      await page.getByText('截图：', { exact: true }).waitFor({ state: 'visible' });
+      await shot('09-approved');
     });
 
-    await step('填写整改说明，上传新版本后重新提交', async () => {
+    await step('设计师登录：只看得到自己的订单，看不到客户，填写设计公司', async () => {
+      await logout();
+      await login('designer01', DESIGNER_PASSWORD);
+      await page.waitForURL('**/change-password');
+      await page.getByLabel('原密码').fill(DESIGNER_PASSWORD);
+      await page.getByLabel('新密码', { exact: true }).fill(DESIGNER_NEW_PASSWORD);
+      await page.getByLabel('确认新密码').fill(DESIGNER_NEW_PASSWORD);
+      await clickButton('保存');
+      await page.waitForURL('**/orders');
+
+      await expectMissing(
+        page.getByRole('columnheader', { name: '客户' }),
+        '设计师不应看到客户列',
+      );
+      await shot('13-designer-orders');
+
+      await openOrder();
+      await expectMissing(page.getByText('客户', { exact: true }), '设计师不应看到客户信息');
+      await expectMissing(page.getByText('销售', { exact: true }), '设计师不应看到销售');
+      await visible('王设计');
+      await shot('14-designer-order');
+
+      await clickButton('个人资料');
+      await page.waitForURL('**/profile');
+      await page.locator('#designerCompany').fill('某某设计工作室');
+      await clickButton('保存');
+      await visible('已保存');
+      await shot('15-designer-profile');
+    });
+
+    await step('设计师开始并提交环节 2（布局完成确认）', async () => {
+      await logout();
+      await login('designer01', DESIGNER_NEW_PASSWORD);
+      await page.waitForURL('**/orders');
+      await openOrder();
+      await selectStage(2);
+      await clickButton('开始');
+      await visible('提交审核');
+      await page.locator('input[type="file"]').first().setInputFiles({
+        name: '布局图.pdf',
+        mimeType: 'application/pdf',
+        buffer: Buffer.from('%PDF-1.4 placement'),
+      });
+      await visible('布局图.pdf');
+      await clickButton('提交审核');
+      await tag('待审核').first().waitFor({ state: 'visible' });
+      await shot('16-designer-submitted');
+    });
+
+    await step('管理员退回环节 2：在意见里粘贴截图，必须给设计师说明', async () => {
+      await logout();
+      await login('admin', NEW_PASSWORD);
+      await page.waitForURL('**/orders');
+      await openOrder();
+      await selectStage(2);
+      await clickButton('退回');
+      await page.getByPlaceholder('意见内容').fill('电源模块离接口太远');
+      await pasteImage('.ant-modal textarea[placeholder="意见内容"]', {
+        text: '布局问题',
+        color: '#eb2f96',
+      });
+      await pastedShot('.ant-modal textarea[placeholder="意见内容"]').waitFor({ state: 'visible' });
+      await chooseOption('reject_reasonCategory', '设计错误');
+      // 不填说明不能退回
+      await clickModalButton('退回');
+      await visible('请填写给设计师的说明');
+      await page.locator('#reject_designerNote').fill('电源模块请移到板边');
+      await clickModalButton('退回');
+      await tag('整改中').first().waitFor({ state: 'visible' });
+      await visible('电源模块离接口太远');
+      // 意见下方能看到刚才粘贴的截图
+      await page.locator('img[alt^="截图-"]').first().waitFor({ state: 'visible' });
+      await shot('17-stage3-rejected');
+    });
+
+    await step('设计师填写整改说明并重新提交', async () => {
+      await logout();
+      await login('designer01', DESIGNER_NEW_PASSWORD);
+      await page.waitForURL('**/orders');
+      await openOrder();
+      await selectStage(2);
+      await visible('给设计师的说明');
       await page.getByText('填写整改', { exact: true }).first().click();
-      await page.locator('.ant-modal-content #resolutionNote').fill('已更换为 QFN-48 封装');
+      await page.locator('.ant-modal-content #resolutionNote').fill('已移到板边');
       await clickModalButton('保存');
       await visible('已整改');
       await page.locator('input[type="file"]').first().setInputFiles({
-        name: '原理图.pdf',
+        name: '布局图.pdf',
         mimeType: 'application/pdf',
-        buffer: Buffer.from('%PDF-1.4 e2e v2'),
+        buffer: Buffer.from('%PDF-1.4 placement v2'),
       });
       await visible('v2');
       await clickButton('重新提交');
       await tag('待审核').first().waitFor({ state: 'visible' });
+      await shot('18-designer-resubmitted');
     });
 
-    await step('关闭意见后审核通过，代录客户确认并粘贴凭证', async () => {
+    await step('管理员关闭意见、审核通过、代录客户确认', async () => {
+      await logout();
+      await login('admin', NEW_PASSWORD);
+      await page.waitForURL('**/orders');
+      await openOrder();
+      await selectStage(2);
       await page.getByText('关闭', { exact: true }).first().click();
       await visible('已关闭');
-      await page.getByPlaceholder(/审核说明/).fill('封装齐全，可以开始布局');
       await clickButton('通过');
       await tag('待客户确认').first().waitFor({ state: 'visible' });
       await clickButton('代录客户确认');
       await page.getByPlaceholder('如：张工').fill('张工');
-      // 默认渠道是邮件，必须有凭证
+      // 同一订单里内容相同的文件会被判为重复，这里画的内容和前面的截图都不一样
       await pasteImage('#confirm_comment', { text: '邮件确认', color: '#52c41a' });
       await pastedShot('#confirm_comment').waitFor({ state: 'visible' });
-      await shot('10-confirm-evidence');
       await clickModalButton('保存');
       await tag('已完成').first().waitFor({ state: 'visible' });
-      await shot('11-confirmed');
+      await shot('19-stage3-confirmed');
     });
 
     await step('文件页签', async () => {
       await page.getByRole('tab', { name: '文件' }).click();
       await visible('订单资料');
+      // 新建订单时选的文件已经上传到这里
+      await visible('需求说明.pdf');
       await visible('确认凭证');
-      await shot('12-files');
+      await shot('20-files');
     });
 
     await step('时间轴', async () => {
       await page.getByRole('tab', { name: '时间轴' }).click();
       await visible('创建订单');
-      await shot('13-timeline');
+      await shot('21-timeline');
+    });
+
+    await step('退出登录后回到登录页，受保护页面不能再访问', async () => {
+      await logout();
+      await page.getByPlaceholder('用户名').waitFor({ state: 'visible' });
+      await shot('22-logged-out');
+      // 直接访问受保护页面会被送回登录页
+      await page.goto(`${BASE}/orders`);
+      await page.waitForURL('**/login');
     });
   } catch {
     // 失败信息已经记在 steps 里

@@ -23,15 +23,15 @@ export const REVIEW_REASON_CATEGORIES = [
   'other',
 ] as const;
 
-/** 环节模板：5 个审核点的定义，代码不写死环节 */
+/** 环节模板：4 个审核点的定义，代码不写死环节 */
 export const stageTemplates = sqliteTable('stage_templates', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   code: text('code', { length: 30 }).notNull().unique(),
   seq: integer('seq').notNull(),
   name: text('name', { length: 50 }).notNull(),
   description: text('description'),
-  /** 允许提交该环节的角色：sales（仅环节 ①）或 admin */
-  submitRole: text('submit_role', { enum: ['sales', 'admin'] }).notNull(),
+  /** 允许提交该环节的角色：designer（设计方产出）或 admin；sales 保留给将来可能新增的销售环节 */
+  submitRole: text('submit_role', { enum: ['sales', 'admin', 'designer'] }).notNull(),
   customerConfirmMode: text('customer_confirm_mode', { enum: CONFIRM_MODES }).notNull(),
   defaultDays: integer('default_days').notNull(),
   deliverables: text('deliverables_json', { mode: 'json' }).$type<string[]>().notNull(),
@@ -39,7 +39,7 @@ export const stageTemplates = sqliteTable('stage_templates', {
   isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
 });
 
-/** 订单的环节实例，每单 5 个 */
+/** 订单的环节实例，每单 4 个 */
 export const orderStages = sqliteTable(
   'order_stages',
   {
@@ -113,6 +113,8 @@ export const reviews = sqliteTable(
     }),
     reasonCategory: text('reason_category', { enum: REVIEW_REASON_CATEGORIES }),
     comment: text('comment'),
+    /** 退回时给设计师的说明，设计师只看得到这一句 */
+    designerNote: text('designer_note'),
     // 与 files 表互相引用，这里不加外键
     evidenceFileId: integer('evidence_file_id'),
     reviewedAt: integer('reviewed_at', { mode: 'timestamp_ms' }).notNull(),
@@ -138,7 +140,7 @@ export const reviewFindings = sqliteTable(
     reviewId: integer('review_id').references(() => reviews.id, { onDelete: 'set null' }),
     severity: text('severity', { enum: ['critical', 'major', 'minor'] }).notNull(),
     content: text('content').notNull(),
-    visibility: text('visibility', { enum: ['internal', 'customer', 'vendor'] })
+    visibility: text('visibility', { enum: ['internal', 'customer', 'designer'] })
       .notNull()
       .default('internal'),
     status: text('status', { enum: ['open', 'resolved', 'closed'] }).notNull().default('open'),

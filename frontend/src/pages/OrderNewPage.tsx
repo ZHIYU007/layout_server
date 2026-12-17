@@ -1,11 +1,24 @@
-import { ArrowLeftOutlined } from '@ant-design/icons';
-import { App, Button, Card, DatePicker, Form, Input, InputNumber, Select, Space } from 'antd';
+import { ArrowLeftOutlined, CloseOutlined, InboxOutlined } from '@ant-design/icons';
+import {
+  App,
+  Button,
+  Card,
+  DatePicker,
+  Form,
+  Input,
+  InputNumber,
+  Select,
+  Space,
+  Upload,
+} from 'antd';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import dayjs, { type Dayjs } from 'dayjs';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { customerApi, orderApi } from '../api';
+import { customerApi, fileApi, orderApi } from '../api';
 import { errorMessage } from '../api/client';
 import { useAuth } from '../auth';
+import { formatSize } from '../format';
 
 interface OrderForm {
   customerId: number;
@@ -30,6 +43,21 @@ export default function OrderNewPage() {
   const { has } = useAuth();
   const { message } = App.useApp();
   const [form] = Form.useForm<OrderForm>();
+  /** 选好但还没上传的文件。订单要创建后才有编号，所以先留在本地 */
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+
+  const addFile = (file: File) => {
+    setPendingFiles((list) => {
+      // 同一个文件不重复添加
+      const exists = list.some(
+        (item) =>
+          item.name === file.name &&
+          item.size === file.size &&
+          item.lastModified === file.lastModified,
+      );
+      return exists ? list : [...list, file];
+    });
+  };
 
   const customersQuery = useQuery({
     queryKey: ['customers', { page: 1, pageSize: 200 }],
@@ -57,11 +85,43 @@ export default function OrderNewPage() {
         stackupRequirements: form.stackupRequirements || null,
         remark: form.remark || null,
       });
-      if (submitNow) await orderApi.submit(created.order.id);
-      return created.order.id;
+      const orderId = created.order.id;
+
+      // 逐个上传，一个失败不影响其他
+      const failed: string[] = [];
+      for (const file of pendingFiles) {
+        try {
+          await fileApi.upload(orderId, { category: 'input', files: [file] });
+        } catch {
+          failed.push(file.name);
+        }
+      }
+
+      // 订单已经创建，提交失败不丢弃订单，提示后到详情页处理
+      let submitError: string | null = null;
+      if (submitNow) {
+        try {
+          await orderApi.submit(orderId);
+        } catch (error) {
+          submitError = errorMessage(error);
+        }
+      }
+      return { orderId, failed, submitError };
     },
-    onSuccess: (orderId) => {
+    onSuccess: ({ orderId, failed, submitError }) => {
       message.success('订单已创建');
+      if (failed.length > 0) {
+        message.warning({
+          content: `有 ${failed.length} 个文件上传失败：${failed.join('、')}。可在订单详情的"文件"页签补传`,
+          duration: 6,
+        });
+      }
+      if (submitError) {
+        message.warning({
+          content: `订单已创建，但提交失败：${submitError}。可在订单详情页重新提交`,
+          duration: 6,
+        });
+      }
       navigate(`/orders/${orderId}`, { replace: true });
     },
     onError: (error) => message.error(errorMessage(error)),
@@ -186,6 +246,56 @@ export default function OrderNewPage() {
           </Form.Item>
           <Form.Item name="remark" label="备注">
             <Input.TextArea rows={2} />
+          </Form.Item>
+
+          <Form.Item label="相关文件（选填）">
+            <Upload.Dragger
+              multiple
+              showUploadList={false}
+              beforeUpload={(file) => {
+                addFile(file);
+                return Upload.LIST_IGNORE;
+              }}
+            >
+              <p className="ant-upload-drag-icon">
+                <InboxOutlined />
+              </p>
+              <p className="ant-upload-text">点击或拖拽文件到这里</p>
+              <p className="ant-upload-hint">保存订单时一并上传为订单资料</p>
+            </Upload.Dragger>
+            {pendingFiles.length > 0 && (
+              <ul style={{ listStyle: 'none', padding: 0, margin: '8px 0 0' }}>
+                {pendingFiles.map((file, index) => (
+                  <li
+                    key={`${file.name}-${file.lastModified}-${index}`}
+                    style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '2px 0' }}
+                  >
+                    <span
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {file.name}
+                    </span>
+                    <span style={{ color: '#999' }}>{formatSize(file.size)}</span>
+                    <Button
+                      type="text"
+                      size="small"
+                      danger
+                      icon={<CloseOutlined />}
+                      aria-label={`移除 ${file.name}`}
+                      onClick={() =>
+                        setPendingFiles((list) => list.filter((_item, i) => i !== index))
+                      }
+                    />
+                  </li>
+                ))}
+              </ul>
+            )}
           </Form.Item>
 
           <Space>

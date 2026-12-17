@@ -2,7 +2,6 @@ import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { contacts, customers } from './customer.js';
 import { timestamps } from './_helpers.js';
 import { users } from './iam.js';
-import { vendors } from './vendor.js';
 
 export const ORDER_STATUSES = [
   'draft',
@@ -52,7 +51,8 @@ export const orders = sqliteTable(
       .references(() => users.id),
     pmOwnerId: integer('pm_owner_id').references(() => users.id),
     reviewerId: integer('reviewer_id').references(() => users.id),
-    vendorId: integer('vendor_id').references(() => vendors.id),
+    /** 整单一个设计师 */
+    designerId: integer('designer_id').references(() => users.id),
 
     // 状态
     status: text('status', { enum: ORDER_STATUSES }).notNull().default('draft'),
@@ -73,6 +73,6 @@ export const orders = sqliteTable(
     index('orders_status_idx').on(t.status),
     index('orders_promised_date_idx').on(t.promisedDate),
     index('orders_sales_owner_idx').on(t.salesOwnerId),
-    index('orders_vendor_idx').on(t.vendorId),
+    index('orders_designer_idx').on(t.designerId),
   ],
 );

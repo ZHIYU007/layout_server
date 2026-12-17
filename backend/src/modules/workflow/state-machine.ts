@@ -18,7 +18,7 @@ export interface StageContext {
   customerConfirmMode: ConfirmMode;
   /** 订单上勾选的"布线需客户确认" */
   routingNeedsCustomerConfirm: boolean;
-  /** ② 是否有缺项需要客户确认 */
+  /** 环节 ①（Layout 前数据确认）是否有缺项需要客户确认 */
   hasOpenIssues: boolean;
   /** 退回时是否至少有一条审核意见 */
   hasFindings: boolean;

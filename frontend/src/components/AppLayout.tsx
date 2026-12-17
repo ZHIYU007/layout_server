@@ -1,5 +1,4 @@
 import {
-  BankOutlined,
   FileTextOutlined,
   LogoutOutlined,
   TeamOutlined,
@@ -16,7 +15,6 @@ const { Header, Sider, Content } = Layout;
 const MENU = [
   { key: '/orders', label: '订单', permission: 'order:view', icon: <FileTextOutlined /> },
   { key: '/customers', label: '客户', permission: 'customer:view', icon: <TeamOutlined /> },
-  { key: '/vendors', label: '设计公司', permission: 'vendor:view', icon: <BankOutlined /> },
   { key: '/users', label: '用户', permission: 'system:users', icon: <UserOutlined /> },
 ];
 
@@ -68,6 +66,11 @@ export default function AppLayout() {
           <Space>
             <span>{user?.realName}</span>
             {user?.roles.map((role) => <Tag key={role}>{ROLE_LABEL[role] ?? role}</Tag>)}
+            {user?.roles.includes('designer') && (
+              <Button type="text" onClick={() => navigate('/profile')}>
+                个人资料
+              </Button>
+            )}
           </Space>
           <Button type="text" icon={<LogoutOutlined />} onClick={onLogout}>
             退出

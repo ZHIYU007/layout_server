@@ -1,8 +1,9 @@
 # 第一期（MVP）详细设计
 
-> 版本：v0.1｜日期：2026-12-16
-> 依据：《01-需求梳理与顶层架构设计》v0.2 与当日确认的四项决策。
+> 版本：v0.2｜日期：2026-12-17
+> 依据：《01-需求梳理与顶层架构设计》v0.3 与 2026-12-16 确认的四项决策。
 > 范围：内部使用、局域网部署。供应商门户、EQ 问题单、变更单、外部通知渠道、客户门户不在本期。
+> v0.2 修订说明：按已实现的代码回改角色与权限、状态机守卫、数据模型、接口清单、文件管理、技术实现与目录结构。设计里有、代码里还没有的部分保留原设计并标注 **【未实现】**；实施进度见第 10 章。
 
 ---
 
@@ -10,16 +11,17 @@
 
 | 项 | 情况 |
 |---|---|
-| Node.js | v24.16.0，已安装 |
+| Node.js | v24.16.0（`backend/package.json` 要求 ≥ 22） |
 | Python / Docker / PostgreSQL | 未安装 |
-| Git | 未安装，编码前需要先装 |
-| 磁盘 | D 盘剩余约 302 GB |
-| 项目位置 | 百度同步盘目录下 |
+| Git | 2.56.1，已安装 |
+| 数据库 | SQLite（better-sqlite3，WAL 模式） |
+| 磁盘 | D 盘剩余约 302 GB（2026-12-16 核实） |
+| 项目位置 | `D:\BaiduSyncdisk\selfgame\01claude`，在百度同步盘目录下 |
 
 **两个注意事项**
 
-- **运行时数据必须放在同步盘目录之外**，例如 `D:\pcb-oms-data`（SQLite 数据库、上传文件、备份）。同步盘在文件写入时会同步，数据库文件被同步软件锁住或复制到一半时可能损坏。
-- 同步盘不擅长同步 Git 的 `.git` 目录（大量小文件、频繁改动）。建议代码仓库放在同步盘之外，开始写代码前再定。
+- **运行时数据必须放在同步盘目录之外**：`D:\pcb-oms-data`（SQLite 数据库、上传文件、备份）。同步盘在文件写入时会同步，数据库文件被同步软件锁住或复制到一半时可能损坏。`backend/.env` 里的 `DATA_DIR` 已指向该目录。
+- **代码仓库就放在同步盘目录下**（已定）。同步盘不擅长同步 Git 的 `.git` 目录（大量小文件、频繁改动），目前可用；如果同步变慢或占用空间过大，再把仓库迁到同步盘之外。
 
 ---
 
@@ -27,30 +29,32 @@
 
 ### 1.1 做什么
 
-| 模块 | 本期内容 |
-|---|---|
-| 账号与权限 | 登录、用户、角色（管理员 / 销售 / 审核工程师）、功能权限、数据范围 |
-| 客户 | 客户档案、联系人、跟进记录、客户订单历史 |
-| 设计公司 | 简单档案（名称、联系人、能力备注），不登录 |
-| 订单 | 一单 = 一块板；录入、编辑、派单、挂起 / 恢复、取消、筛选、导出 |
-| 审核点 | 5 个环节的状态机、提交、审核、退回、客户确认（含代录）、审核意见、轮次、计划日期、预警 |
-| 文件（重点） | 分类归档、版本、批量上传、重复检测、单文件与打包下载、在线预览、交付清单、下载日志、回收站，详见第 8 章 |
-| 工作台 | 我的待办、到期与超期预警、最近动态 |
-| 留痕 | 订单时间轴、系统操作日志 |
-| 统计 | 订单状态分布、环节分布、超期清单（基础） |
-| 运维 | 局域网部署、每日自动备份 |
+| 模块 | 本期内容 | 状态 |
+|---|---|---|
+| 账号与权限 | 登录、用户、角色（管理员 / 销售 / 审核工程师）、功能权限、数据范围 | 已实现 |
+| 客户 | 客户档案、联系人、跟进记录、客户订单历史 | 部分：档案列表与新建已实现；联系人、跟进记录、订单历史有接口，界面未做 |
+| 设计公司 | 简单档案（名称、联系人、能力备注），不登录 | 已实现（列表与新增；编辑有接口，界面未做） |
+| 订单 | 一单 = 一块板；录入、编辑、派单、挂起 / 恢复、取消、筛选、导出 | 部分：录入、派单、挂起 / 恢复、取消、筛选已实现；编辑有接口，界面未做；导出未实现 |
+| 审核点 | 5 个环节的状态机、提交、审核、退回、客户确认（含代录）、审核意见、轮次、计划日期、预警 | 已实现（环节级预警未实现，见 4.4） |
+| 文件（重点） | 分类归档、版本、批量上传、重复检测、单文件与打包下载、在线预览、交付清单、下载日志、回收站，详见第 8 章 | 部分：打包下载、交付清单、回收站恢复未实现 |
+| 工作台 | 我的待办、到期与超期预警、最近动态 | 【未实现】 |
+| 留痕 | 订单时间轴、系统操作日志 | 部分：时间轴已实现；操作日志只写入数据库，无查询接口和界面 |
+| 统计 | 订单状态分布、环节分布、超期清单（基础） | 【未实现】 |
+| 运维 | 局域网部署、每日自动备份 | 部分：前端构建产物由后端托管；启动脚本与备份未实现 |
 
 ### 1.2 不做什么（后续阶段）
 
-设计公司门户、EQ 问题单、变更单、邮件 / 企业微信通知、甘特图与深度报表、报价与结算、客户门户、在线预览。
+设计公司门户、EQ 问题单、变更单、邮件 / 企业微信通知、甘特图与深度报表、报价与结算、客户门户。
 
 ### 1.3 验收标准
 
-1. 一笔订单能从录入、派单、5 个环节（含一次退回整改）、客户确认走到完成，全程留痕。
-2. 四种角色登录后看到的菜单、数据和可执行的操作符合第 2 章的权限矩阵。
-3. 环节与订单的到期预警计算正确。
-4. 同一文件重复上传产生新版本，历史版本可下载，下载有日志。
-5. 备份脚本能恢复出完整的数据和文件。
+| # | 标准 | 状态 |
+|---|---|---|
+| 1 | 一笔订单能从录入、派单、5 个环节（含一次退回整改）、客户确认走到完成，全程留痕 | 已达成：接口测试覆盖 5 个环节走到订单完成；端到端冒烟测试在浏览器里走通环节 ① 的"上传交付物—退回并粘贴截图—整改重提—审核通过—代录客户确认" |
+| 2 | 三种角色登录后看到的菜单、数据和可执行的操作符合第 2 章的权限矩阵 | 后端接口测试已覆盖；界面按权限显示菜单和按钮 |
+| 3 | 环节与订单的到期预警计算正确 | 部分：订单预警已实现，超期筛选有测试，"已超期 / 即将到期"两个取值没有专门的测试；环节预警未实现 |
+| 4 | 同一文件重复上传产生新版本，历史版本可下载，下载有日志 | 已达成：接口测试覆盖 |
+| 5 | 备份脚本能恢复出完整的数据和文件 | 未实现 |
 
 ---
 
@@ -64,7 +68,14 @@
 |---|---|---|---|
 | 管理员 | admin | 全部 | 负责人 / 跟单 |
 | 销售 | sales | 本人负责的客户及其订单（可配置为全部） | 销售 |
-| 审核工程师 | reviewer | 全部（只读），仅可审核分配给自己的环节 | 资深 Layout 工程师 |
+| 审核工程师 | reviewer | 全部（只读），仅可审核分配给自己的环节；可上传意见附件 | 资深 Layout 工程师 |
+
+补充规则：
+
+- 一个用户可以同时拥有多个角色。
+- 数据范围只在用户"只有销售这一个角色"时生效；兼有其他角色的用户看全部。配置项 `sales_data_scope` 取 `own`（默认）或 `all`。
+- 管理员角色拥有全部权限，不依赖权限点表；其他角色的权限点可以调整。种子数据只在角色首次创建时写入权限，之后不会被覆盖。
+- 订单的"负责人"从管理员角色中选；审核人从审核工程师或管理员中选。
 
 ### 2.2 权限矩阵
 
@@ -86,14 +97,14 @@
 | 订单 | 导出 | ✓ | ✓ | – |
 | 环节 | 开始 / 跳过 | ✓ | – | – |
 | 环节 | 提交 | ✓ | 仅环节 ① | – |
-| 环节 | 审核（通过 / 退回） | ✓ | – | 仅分配给自己 |
+| 环节 | 审核（通过 / 退回） | ✓（可代审） | – | 仅分配给自己 |
 | 环节 | 代录客户确认 | ✓ | ✓ | – |
 | 意见 | 提审核意见 | ✓ | – | ✓ |
 | 意见 | 填写整改说明 | ✓ | ✓ | – |
 | 意见 | 关闭意见 | ✓ | – | ✓ |
 | 文件 | 上传 | ✓ | ✓ | ✓ |
-| 文件 | 下载 | ✓ | ✓ | ✓ |
-| 文件 | 删除（仅本人上传且尚未提交） | ✓ | ✓ | ✓ |
+| 文件 | 下载 / 预览 | ✓ | ✓ | ✓ |
+| 文件 | 删除（尚未归档的文件） | ✓ 任何人的 | ✓ 仅本人上传的 | ✓ 仅本人上传的 |
 | 设计公司 | 查看 / 维护 | ✓ / ✓ | ✓ / – | ✓ / – |
 | 金额 | 订单金额（客户侧） | ✓ | ✓ | – |
 | 金额 | 设计成本 | ✓ | – | – |
@@ -101,7 +112,32 @@
 | 系统 | 用户、角色、配置 | ✓ | – | – |
 | 系统 | 操作日志 | ✓ | – | – |
 
-**关于文件删除**：文件一旦随环节提交就不可删除，只能上传新版本覆盖。这样每个轮次提交了什么始终可查。
+说明：
+
+- 销售可改的订单字段：联系人、项目名、板卡名、层数、尺寸、器件数、网络数、复杂度、EDA 工具、设计要求、叠层要求、优先级、订单金额、承诺交期（仅草稿 / 待派单）、备注。设计成本和"布线需客户确认"只有管理员能改。
+- 订单创建后不能换客户；销售不能把客户转给他人。
+- 有未取消订单的客户不能删除。
+- "导出、统计、系统配置、操作日志"四个权限点已预留，对应功能【未实现】。
+
+**关于文件删除**：文件一旦随环节提交，或关联到审核意见、确认记录，就不可删除，只能上传新版本。这样每个轮次提交了什么始终可查。
+
+### 2.3 权限点清单
+
+| 模块 | 权限点 |
+|---|---|
+| 客户 | `customer:view` `customer:create` `customer:edit` `customer:delete` `contact:manage` `followup:manage` |
+| 订单 | `order:view` `order:create` `order:edit` `order:assign` `order:suspend` `order:cancel` `order:export` `order:view_amount` `order:view_cost` |
+| 审核点 | `stage:start` `stage:skip` `stage:submit` `stage:review` `stage:confirm` `finding:create` `finding:resolve` `finding:close` |
+| 文件 | `file:upload` `file:download` `file:delete` `file:restore` |
+| 设计公司 | `vendor:view` `vendor:manage` |
+| 统计 | `report:view` |
+| 系统 | `system:users` `system:roles` `system:config` `system:audit` |
+
+默认分配：
+
+- **admin**：全部。
+- **sales**：客户（查看 / 新建 / 编辑 / 联系人 / 跟进）、订单（查看 / 新建 / 编辑 / 导出 / 金额）、`stage:submit` `stage:confirm` `finding:resolve`、文件（上传 / 下载 / 删除）、`vendor:view` `report:view`。
+- **reviewer**：`customer:view` `order:view` `stage:review` `finding:create` `finding:close`、文件（上传 / 下载 / 删除）、`vendor:view`。
 
 ---
 
@@ -109,21 +145,25 @@
 
 ### 3.1 页面清单
 
-| 页面 | 路由 | 可见角色 |
-|---|---|---|
-| 登录 | `/login` | 全部 |
-| 工作台 | `/` | 全部 |
-| 订单列表 | `/orders` | 全部 |
-| 新建订单 | `/orders/new` | admin / sales |
-| 订单详情 | `/orders/:id` | 全部（按数据范围） |
-| 待办中心 | `/todos` | 全部 |
-| 客户列表 | `/customers` | admin / sales |
-| 客户详情 | `/customers/:id` | admin / sales |
-| 设计公司 | `/vendors` | 全部（销售与审核只读） |
-| 统计 | `/reports` | admin / sales |
-| 系统管理 | `/system/*` | admin |
+| 页面 | 路由 | 可见角色 | 状态 |
+|---|---|---|---|
+| 登录 | `/login` | 全部 | 已实现 |
+| 修改密码 | `/change-password` | 首次登录或密码被重置的用户 | 已实现 |
+| 工作台 | `/` | 全部 | 【未实现】，目前跳转到订单列表 |
+| 订单列表 | `/orders` | 全部 | 已实现 |
+| 新建订单 | `/orders/new` | admin / sales | 已实现 |
+| 订单详情 | `/orders/:id` | 全部（按数据范围） | 已实现（无编辑表单） |
+| 待办中心 | `/todos` | 全部 | 【未实现】 |
+| 客户列表 | `/customers` | 全部（审核只读） | 已实现（仅新建，无编辑与详情） |
+| 客户详情 | `/customers/:id` | admin / sales | 【未实现】 |
+| 设计公司 | `/vendors` | 全部（销售与审核只读） | 已实现（仅新增，无编辑） |
+| 用户 | `/users` | admin | 已实现（新建、重置密码、停用 / 启用；分配角色与角色权限的界面未做） |
+| 统计 | `/reports` | admin / sales | 【未实现】 |
+| 系统管理 | `/system/*` | admin | 【未实现】 |
 
-### 3.2 工作台
+导航栏现有四个入口：订单、客户、设计公司、用户，按权限显示。
+
+### 3.2 工作台【未实现】
 
 ```
 ┌─ 导航 ──────────────────────────────────────────────────────────────
@@ -149,59 +189,77 @@
 ### 3.3 订单列表
 
 ```
-┌─ 订单管理 ──────────────────────────────────────────────────────────
-│                                                   [导出]  [+ 新建订单]
-│  状态 [全部 ▾]  环节 [全部 ▾]  客户 [______]  销售 [全部 ▾]  设计公司 [全部 ▾]
-│  交期 [起 ~ 止]   [ ] 仅看超期   [ ] 仅看我的              [查询]  [重置]
+┌─ 订单 ──────────────────────────────────────────────────────────────
+│  订单                                                          [+ 新建订单]
+│  [订单号 / 项目 / 板卡 / 客户 🔍]  [状态 ▾]  [当前环节 ▾]  [ ] 仅看超期  [ ] 仅看我的  [重置]
 │
-│  订单号           客户       项目 / 板卡    当前环节        状态    交期      预警
-│  SO-20261201-003  某某科技   电机驱动板    ③ 布局 待审核   进行中  12-20    超期 2 天
-│  SO-20261128-002  某某电子   采集板 V2     ④ 布线 整改中   进行中  12-10    超期 6 天
-│  SO-20261205-007  某某科技   电源板        ② 数据 未开始   进行中  12-25    正常
+│  订单号           客户      项目 / 板卡     当前环节               状态    交期    预警      销售    设计公司  加急
+│  SO-20261201-003  某某科技  电机驱动 / 驱动板  3. 布局完成确认 待审核  进行中  12-20  超期 2 天  王销售  某某设计  加急
+│  SO-20261128-002  某某电子  采集板 V2       4. 布线完成确认 整改中  进行中  12-10  超期 6 天  …
 │
 │  共 42 条                                      < 1 2 3 >   每页 20 ▾
 └─────────────────────────────────────────────────────────────────────
 ```
 
+接口还支持按客户、销售、负责人、设计公司、交期区间筛选，以及按交期排序，界面暂未提供。导出【未实现】。
+
 ### 3.4 订单详情（核心页面）
 
 ```
 ┌─ 订单详情 ──────────────────────────────────────────────────────────
-│  ← 返回   SO-20261201-003   电机驱动板               [编辑] [挂起] [更多]
-│  客户 某某科技 │ 销售 王销售 │ 管理员 张工 │ 设计公司 某某设计 │ 审核 李工
-│  状态 进行中 │ 承诺交期 2026-12-20（剩 4 天）│ 加急
+│  ← 返回   SO-20261201-003 · 电机驱动板   [进行中] [加急] [超期 2 天]
+│                                          [提交] [派单 / 重新派单] [挂起] [取消订单]
+│  客户 某某科技 │ 联系人 张工 │ 销售 王销售 │ 负责人 张工 │ 设计公司 某某设计 │ 审核 李工
+│  承诺交期 2026-12-20 │ 项目名称 电机驱动 │ 层数 4 │ 尺寸 120×80 mm │ 器件数 320 │ 网络数 410
+│  EDA 工具 Allegro │ 订单金额 ¥8,000.00 │ 设计成本 ¥5,000.00 │ 布线需客户确认 否
+│  设计要求 …… │ 叠层与工艺 …… │ 备注 ……
 │
 │  ① 原理图定稿 ✓ ── ② 数据确认 ✓ ── ③ 布局 ● 待审核 ── ④ 布线 ○ ── ⑤ 交付 ○
-│     12-03 完成       12-06 完成      第 2 轮
+│     12-03 完成       12-06 完成       12-12           未排期        未排期
 │
-│  [基本信息]   [进度与审核]   [文件]   [时间轴]
+│  [进度与审核]   [文件]   [时间轴]
 │
-│  当前环节：③ 布局完成确认      第 2 轮      计划 12-12（已超期 2 天）
-│  提交：张工（代设计公司）  12-11 14:30
-│  说明：按意见调整了电源模块位置
-│  交付物：电机驱动板_v2.pcb   布局图.pdf   3D预览.png         [打包下载]
+│  3. 布局完成确认  [待审核] [第 2 轮]                  [通过] [退回] [添加意见]
+│  计划日期 12-12 │ 客户确认 必须 │ 开始时间 … │ 最近提交 … │ 内部审核 … │ 客户确认 …
+│  ▸ 必交交付物（3）   ▸ 审核检查项（7）
 │
-│  审核人：李工                                        [通过]  [退回]
-│
+│  审核说明（选填）
+│  提交记录    第 2 轮  张工  12-11 14:30   按意见调整了电源模块位置   文件：电机驱动板_v2.pcb（v2）…
+│              第 1 轮  张工  12-08 10:05   ……
+│  审核与确认记录   [内部审核] [退回]  李工  原因：设计错误  12-09   ……
 │  审核意见
-│   严重   电源模块距离接口过远，请移至板边        待整改   李工  12-11
-│   建议   丝印 L3 与过孔重叠                      待整改   李工  12-11
-│   [+ 添加意见]
-│
-│  历史轮次：第 1 轮  12-08 提交 → 12-09 退回（3 条意见）         [展开]
+│   严重   电源模块距离接口过远，请移至板边   [截图]  待整改   —          李工   [填写整改] [关闭]
+│   建议   丝印 L3 与过孔重叠                      已关闭   已补丝印  李工
 └─────────────────────────────────────────────────────────────────────
 ```
 
-"进度与审核"页签列出全部 5 个环节，当前环节展开，其余折叠显示结果摘要。操作区随状态和角色变化：
+- 顶部是订单基本信息（不是页签）；订单金额和设计成本按权限显示。
+- 五个环节的步骤条可点击，下方显示所选环节的详情（不限于当前环节），默认选中当前环节。
+- "文件"页签：订单资料一张卡片，五个环节各一张卡片。文件表显示类别、轮次、版本、大小、上传人、上传时间，可预览、下载、删除未归档文件。
+- "时间轴"页签：订单与环节的状态变更记录，按时间倒序。
+
+操作区随状态和角色变化：
 
 | 环节状态 | 谁操作 | 操作区内容 |
 |---|---|---|
-| 未开始 | 管理员 | [开始] [跳过] |
-| 进行中 | 管理员（环节 ① 销售也可） | 上传交付物、提交说明、[提交审核]；缺少必交件时提示并要求填写缺件说明 |
-| 待审核 | 审核人 | 意见列表、[通过] [退回]；非审核人看到"等待某某审核" |
-| 待客户确认 | 销售 / 管理员 | [代录客户确认]：结论、客户确认人、渠道、凭证、备注 |
+| 未开始 | 管理员 | [开始] [跳过]（跳过需填原因） |
+| 进行中 | 管理员（环节 ① 销售也可） | 拖拽上传交付物、上传输入资料、提交说明、[提交审核]；没有交付物时按钮禁用并提示 |
+| 待审核 | 审核人 | 审核说明、[通过] [退回]；退回弹窗里选原因分类、逐条填意见，意见可直接粘贴截图 |
+| 待客户确认 | 销售 / 管理员 | [代录客户确认]：结论、客户确认人、渠道、说明、凭证（邮件 / 微信必传） |
 | 整改中 | 管理员（环节 ① 销售也可） | 逐条填写整改说明、重新上传、[重新提交] |
-| 已完成 / 已跳过 | – | 结论、审核人、时间、意见关闭情况 |
+| 已完成 / 已跳过 | – | 只读 |
+
+任何状态下，有权限的人都可以 [添加意见]；意见可填写整改说明、关闭。
+
+### 3.5 其他页面
+
+| 页面 | 内容 |
+|---|---|
+| 新建订单 | 客户、项目名称、板卡名称、优先级、层数、尺寸、器件数、网络数、复杂度、EDA 工具、订单金额（按权限）、承诺交期、设计要求、叠层与工艺、备注；[保存草稿] [保存并提交] |
+| 客户 | 列表（编号、名称、行业、等级、销售负责人、订单数、状态、创建时间）、关键词搜索、[新建客户] 弹窗 |
+| 设计公司 | 列表（编号、名称、联系人、电话、能力、在手订单、状态）、关键词搜索、[新增设计公司] 弹窗 |
+| 用户 | 列表（用户名、姓名、角色、状态、最近登录）、[新建用户]（首次登录须改密）、[重置密码]、[停用 / 启用] |
+| 登录 / 修改密码 | 账号密码登录；首次登录或密码被重置后强制改密 |
 
 ---
 
@@ -219,15 +277,20 @@
 | suspended 已挂起 | 暂停 | 挂起（记录挂起前状态与原因） |
 | cancelled 已取消 | 终止 | 取消（记录原因） |
 
+`in_progress` / `pending_accept` / `completed` 不是手工设置的，而是每次环节状态变更后按环节情况回写：没有未完成环节 → 已完成；第一个未完成环节是 ⑤ 且处于待客户确认 → 待验收；否则 → 进行中。
+
 订单级操作：
 
 | 操作 | 允许的起始状态 | 权限 | 必填 |
 |---|---|---|---|
+| 编辑 | 除已完成、已取消外的任何状态 | order:edit；字段按 2.2 限制 | – |
 | 提交 | 草稿 | sales / admin | – |
-| 派单 | 待派单 | admin | 设计公司、负责人、审核人、各环节计划日期 |
+| 派单 / 重新派单 | 待派单、进行中 | admin | 设计公司、负责人、审核人；各环节计划日期可留空 |
 | 挂起 | 进行中、待验收 | admin | 原因 |
 | 恢复 | 已挂起 | admin | – |
-| 取消 | 草稿、待派单；任何未完成状态 | admin | 原因 |
+| 取消 | 除已完成、已取消外的任何状态 | admin | 原因 |
+
+环节的推进（开始、跳过、提交、审核、确认）只在订单处于进行中或待验收时允许；草稿、待派单、已挂起、已取消、已完成的订单不能推进环节。
 
 ### 4.2 环节状态
 
@@ -245,12 +308,12 @@
 
 | 当前状态 | 操作 | 触发人 | 下一状态 | 守卫条件 |
 |---|---|---|---|---|
-| 未开始 | 开始 | admin | 进行中 | ③ 需 ①② 都已完成或跳过；④ 需 ③ 完成；⑤ 需 ④ 完成 |
+| 未开始 | 开始 | admin | 进行中 | ③ 及之后的环节要求前面的环节都已完成或跳过；①② 可同时进行 |
 | 未开始 | 跳过 | admin | 已跳过 | 必填原因；⑤ 不允许跳过 |
-| 进行中 | 提交 | admin（① 允许 sales） | 待审核 | 至少一个交付物；缺必交件时必填缺件说明 |
-| 整改中 | 重新提交 | admin（① 允许 sales） | 待审核，轮次 +1 | 不存在"待整改"状态的审核意见 |
-| 待审核 | 审核通过 | reviewer / admin | 待客户确认 或 已完成 | 不存在未关闭的致命 / 严重意见 |
-| 待审核 | 退回 | reviewer / admin | 整改中 | 必填退回原因分类和至少一条审核意见 |
+| 进行中 | 提交 | admin（① 允许 sales） | 待审核 | 本环节至少有一份尚未归档的交付物文件 |
+| 整改中 | 重新提交 | admin（① 允许 sales） | 待审核，轮次 +1 | 不存在"待整改"状态的审核意见；交付物要求同上 |
+| 待审核 | 审核通过 | reviewer / admin | 待客户确认 或 已完成 | 不存在未关闭的致命 / 严重意见；通过时不能附带新意见 |
+| 待审核 | 退回 | reviewer / admin | 整改中 | 必填退回原因分类；本次新增意见与本环节未关闭意见合计至少一条 |
 | 待客户确认 | 客户确认 | sales / admin | 已完成 | 必填客户确认人；邮件 / 微信渠道必传凭证 |
 | 待客户确认 | 客户退回 | sales / admin | 整改中 | 必填退回原因 |
 
@@ -259,27 +322,34 @@
 | 模式 | 环节 | 去向 |
 |---|---|---|
 | required 必须 | ① ③ ⑤ | 待客户确认 |
-| on_issue 有缺项时 | ② | 审核人勾选"有缺项需客户确认"→ 待客户确认；否则 → 已完成 |
+| on_issue 有缺项时 | ② | 勾选"有缺项需客户确认"→ 待客户确认；否则 → 已完成 |
 | optional 可选 | ④ | 订单勾选了"布线需客户确认"→ 待客户确认；否则 → 已完成 |
+
+② 的"有缺项"由提交人在提交时勾选，审核人审核时可改。
+
+【未实现】按模板校验必交交付物、缺件时强制填写缺件说明；目前"缺件说明"只是选填字段。
 
 ### 4.4 派生信息与预警
 
-- **当前环节**：序号最小的未完成、未跳过的环节。
-- **等待方**：进行中 / 整改中 → 设计公司；待审核 → 审核人；待客户确认 → 客户。
-- **进度**：已完成与已跳过的环节数 ÷ 5。
-- **环节预警**：距计划日期 ≤ 2 天且未完成 → 即将到期；已过计划日期且未完成 → 已超期。
-- **订单预警**：对承诺交期用同一规则。
-- 派单时若 ⑤ 的计划日期晚于承诺交期，弹出提示。
+- **当前环节**：序号最小的未完成、未跳过的环节（每次环节变更后回写订单）。
+- **订单预警**：已完成 / 已取消 → 无；承诺交期早于今天 → 已超期；距交期不超过 `due_soon_days`（默认 2 天）→ 即将到期；否则正常。
+- **计划日期**：派单时没给计划日期的环节按模板工期自动排——①② 从当天起算（可并行），③ 及之后从上一环节的计划日期顺延。
+- **派单提示**：⑤ 的计划日期晚于承诺交期时，接口返回提示，前端弹出。
+- 【未实现】**等待方**（进行中 / 整改中 → 设计公司；待审核 → 审核人；待客户确认 → 客户）。
+- 【未实现】**进度**：已完成与已跳过的环节数 ÷ 5。
+- 【未实现】**环节预警**：按环节计划日期判断即将到期 / 已超期。
 
 ### 4.5 事务规则
 
-每次状态变更在同一个数据库事务内完成：状态更新 → 状态历史 → 审计日志 → 通知。任一步失败则整体回滚。
+每次状态变更在同一个数据库事务内完成：状态更新 → 状态历史 → 订单进度回写 → 审计日志 → 通知。任一步失败则整体回滚。
+
+状态更新带条件（当前状态必须与读取时一致）。两个人同时操作同一个环节时，后提交的一方收到"环节状态已变化，请刷新后重试"。
 
 ---
 
 ## 5. 环节模板初始数据
 
-系统预置 5 条模板，代码不写死环节。默认工期为自然日，可在系统配置中调整。
+系统预置 5 条模板，代码不写死环节。模板存放在 `stage_templates` 表，订单创建时按模板生成 5 个环节实例；应用启动时按种子数据同步模板内容。目前没有模板维护界面。
 
 | # | 代码 | 名称 | 提交人 | 客户确认 | 默认工期 | 必交交付物 |
 |---|---|---|---|---|---|---|
@@ -289,7 +359,7 @@
 | ④ | routing | 布线完成确认 | admin（代设计公司） | 可选 | 7 天 | PCB 文件、DRC 报告 |
 | ⑤ | delivery | 最终交付审核 | admin | 必须 | 2 天 | Gerber、钻孔文件、坐标文件、装配图、BOM、原理图 PDF、PCB 源文件、DRC 报告、制造说明 |
 
-审核检查项（模板内置，审核时逐项勾选）：
+审核检查项（模板内置）。界面在环节详情里以只读清单展示，供审核人对照；【未实现】逐项勾选与留痕。
 
 **① 原理图定稿确认**
 
@@ -342,360 +412,391 @@
 
 ### 6.1 约定
 
-- 类型用数据库中立写法：`bigint`、`varchar(n)`、`text`、`bool`、`date`、`timestamp`、`json`。
-- 所有主表带 `created_at`、`updated_at`；业务主表带 `is_deleted`（软删除）。
-- 时间存 UTC，展示按东八区。
+- 第一期用 SQLite。类型写法：`integer`（自增主键、布尔 0/1、UTC 毫秒时间戳、金额分）、`text`（字符串、日期、JSON）。
+- 日期存 `YYYY-MM-DD` 文本；时间戳存 UTC 毫秒，展示按东八区。
 - 金额以"分"为单位存整数，避免浮点误差。
 - 不使用触发器和存储过程。
 - 状态字段用字符串枚举，取值见第 4 章。
+- 迁移用 Drizzle 生成（`backend/drizzle/`），应用启动时自动执行。
+- 上云换 PostgreSQL 时按语义映射：自增主键 → `bigserial`，布尔 → `boolean`，时间戳 → `timestamptz`，JSON 文本 → `jsonb`。
 
 ### 6.2 账号与权限
 
 ```
 users
-  id              bigint PK
-  username        varchar(50) UNIQUE NOT NULL
-  password_hash   text NOT NULL                     -- scrypt
-  real_name       varchar(50) NOT NULL
-  phone           varchar(20)
-  email           varchar(100)
-  status          varchar(10) NOT NULL DEFAULT 'active'    -- active | disabled
-  last_login_at   timestamp
-  created_at, updated_at, is_deleted
+  id                    integer PK 自增
+  username              text(50) UNIQUE NOT NULL
+  password_hash         text NOT NULL                  -- scrypt$<盐>$<哈希>
+  real_name             text(50) NOT NULL
+  phone                 text(20)
+  email                 text(100)
+  status                text NOT NULL DEFAULT 'active' -- active | disabled
+  must_change_password  integer NOT NULL DEFAULT 0     -- 首次登录或密码被重置后为 1
+  last_login_at         integer                        -- UTC 毫秒
+  is_deleted            integer NOT NULL DEFAULT 0
+  created_at, updated_at
+  索引：status
 
 roles
-  id              bigint PK
-  code            varchar(20) UNIQUE NOT NULL       -- admin | sales | reviewer
-  name            varchar(50) NOT NULL
+  id              integer PK 自增
+  code            text(20) UNIQUE NOT NULL       -- admin | sales | reviewer
+  name            text(50) NOT NULL
   description     text
-  is_system       bool NOT NULL DEFAULT true
+  is_system       integer NOT NULL DEFAULT 1
 
 permissions
-  id              bigint PK
-  code            varchar(50) UNIQUE NOT NULL       -- 如 order:create
-  name            varchar(50) NOT NULL
-  module          varchar(20) NOT NULL
+  id              integer PK 自增
+  code            text(50) UNIQUE NOT NULL       -- 如 order:create
+  name            text(50) NOT NULL
+  module          text(20) NOT NULL
 
-user_roles        (user_id FK, role_id FK)  PK(user_id, role_id)
-role_permissions  (role_id FK, permission_id FK)  PK(role_id, permission_id)
+user_roles        (user_id FK users, role_id FK roles)  PK(user_id, role_id)        -- 删除用户或角色时级联删除
+role_permissions  (role_id FK roles, permission_id FK permissions)  PK(role_id, permission_id)
 ```
 
 ### 6.3 客户与设计公司
 
 ```
 customers
-  id              bigint PK
-  code            varchar(20) UNIQUE NOT NULL       -- C-0001
-  name            varchar(200) NOT NULL
-  short_name      varchar(50)
-  industry        varchar(50)
-  level           varchar(5)                        -- A | B | C
-  sales_owner_id  bigint FK users NOT NULL
-  settlement_terms varchar(100)
-  nda_flag        bool NOT NULL DEFAULT false
-  status          varchar(10) NOT NULL DEFAULT 'active'    -- active | inactive
-  remark          text
-  created_by, created_at, updated_at, is_deleted
+  id                integer PK 自增
+  code              text(20) UNIQUE NOT NULL       -- C-0001
+  name              text(200) NOT NULL
+  short_name        text(50)
+  industry          text(50)
+  level             text                            -- A | B | C
+  sales_owner_id    integer FK users NOT NULL
+  settlement_terms  text(100)
+  nda_flag          integer NOT NULL DEFAULT 0
+  status            text NOT NULL DEFAULT 'active'  -- active | inactive
+  remark            text
+  created_by        integer FK users
+  is_deleted        integer NOT NULL DEFAULT 0
+  created_at, updated_at
+  索引：sales_owner_id, name
 
 contacts
-  id              bigint PK
-  customer_id     bigint FK customers NOT NULL
-  name            varchar(50) NOT NULL
-  title           varchar(50)
-  phone           varchar(20)
-  email           varchar(100)
-  wechat          varchar(50)
-  is_primary      bool NOT NULL DEFAULT false
+  id              integer PK 自增
+  customer_id     integer FK customers NOT NULL     -- 删除客户时级联删除
+  name            text(50) NOT NULL
+  title           text(50)
+  phone           text(20)
+  email           text(100)
+  wechat          text(50)
+  is_primary      integer NOT NULL DEFAULT 0
   remark          text
-  is_deleted
+  is_deleted      integer NOT NULL DEFAULT 0
+  created_at, updated_at
+  索引：customer_id
 
 customer_followups
-  id              bigint PK
-  customer_id     bigint FK customers NOT NULL
-  contact_id      bigint FK contacts
+  id              integer PK 自增
+  customer_id     integer FK customers NOT NULL     -- 删除客户时级联删除
+  contact_id      integer FK contacts               -- 删除联系人时置空
   content         text NOT NULL
-  followed_at     timestamp NOT NULL
-  created_by      bigint FK users NOT NULL
+  followed_at     integer NOT NULL                  -- UTC 毫秒
+  created_by      integer FK users NOT NULL
   created_at
+  索引：customer_id
 
 vendors                                          -- 设计公司
-  id              bigint PK
-  code            varchar(20) UNIQUE NOT NULL       -- V-001
-  name            varchar(200) NOT NULL
-  contact_name    varchar(50)
-  contact_phone   varchar(20)
-  contact_email   varchar(100)
-  capabilities    text                              -- 擅长领域、工具、层数等
-  status          varchar(10) NOT NULL DEFAULT 'active'
+  id              integer PK 自增
+  code            text(20) UNIQUE NOT NULL       -- V-001
+  name            text(200) NOT NULL
+  contact_name    text(50)
+  contact_phone   text(20)
+  contact_email   text(100)
+  capabilities    text                            -- 擅长领域、工具、层数等
+  status          text NOT NULL DEFAULT 'active'  -- active | inactive
   remark          text
-  created_at, updated_at, is_deleted
+  is_deleted      integer NOT NULL DEFAULT 0
+  created_at, updated_at
 ```
 
 ### 6.4 订单
 
 ```
 orders                                           -- 一单 = 一块板
-  id                bigint PK
-  order_no          varchar(32) UNIQUE NOT NULL    -- SO-20261216-001
-  customer_id       bigint FK customers NOT NULL
-  contact_id        bigint FK contacts
+  id                integer PK 自增
+  order_no          text(32) UNIQUE NOT NULL      -- SO-20261216-001
+  customer_id       integer FK customers NOT NULL
+  contact_id        integer FK contacts
   -- 项目与板卡
-  project_name      varchar(200) NOT NULL
-  board_name        varchar(200) NOT NULL
-  layer_count       int                            -- 层数
-  board_size        varchar(50)                    -- 如 120×80 mm
-  component_count   int                            -- 器件数
-  net_count         int                            -- 网络数
-  complexity        varchar(10)                    -- low | medium | high
-  eda_tool          varchar(50)                    -- Allegro | AD | PADS | KiCad | 其他
+  project_name      text(200) NOT NULL
+  board_name        text(200) NOT NULL
+  layer_count       integer                        -- 层数
+  board_size        text(50)                       -- 如 120×80 mm
+  component_count   integer                        -- 器件数
+  net_count         integer                        -- 网络数
+  complexity        text                           -- low | medium | high
+  eda_tool          text(50)                       -- Allegro | AD | PADS | KiCad | 其他
   design_requirements text                         -- 布局与设计要求
   stackup_requirements text                        -- 叠层、阻抗、特殊工艺
   -- 商务
-  priority          varchar(10) NOT NULL DEFAULT 'normal'   -- normal | urgent
-  order_amount_cents bigint                        -- 客户金额（分）
-  cost_amount_cents  bigint                        -- 设计成本（分）
-  payment_status    varchar(10) NOT NULL DEFAULT 'unpaid'  -- unpaid | partial | paid
-  promised_date     date                           -- 承诺交期
+  priority          text NOT NULL DEFAULT 'normal' -- normal | urgent
+  order_amount_cents integer                       -- 客户金额（分）
+  cost_amount_cents  integer                       -- 设计成本（分）
+  payment_status    text NOT NULL DEFAULT 'unpaid' -- unpaid | partial | paid
+  promised_date     text                           -- YYYY-MM-DD
   -- 人员与派单
-  sales_owner_id    bigint FK users NOT NULL
-  pm_owner_id       bigint FK users             -- 项目负责人
-  reviewer_id       bigint FK users                -- 默认审核人
-  vendor_id         bigint FK vendors              -- 设计公司
+  sales_owner_id    integer FK users NOT NULL      -- 取客户的销售负责人
+  pm_owner_id       integer FK users               -- 项目负责人
+  reviewer_id       integer FK users               -- 默认审核人
+  vendor_id         integer FK vendors             -- 设计公司
   -- 状态
-  status            varchar(20) NOT NULL DEFAULT 'draft'
-  current_stage_seq int
-  resume_status     varchar(20)                    -- 挂起前的状态
+  status            text NOT NULL DEFAULT 'draft'  -- 取值见 4.1
+  current_stage_seq integer
+  resume_status     text                           -- 挂起前的状态
   suspend_reason    text
   cancel_reason     text
-  routing_needs_customer_confirm bool NOT NULL DEFAULT false
+  routing_needs_customer_confirm integer NOT NULL DEFAULT 0
   remark            text
-  created_by, created_at, updated_at, is_deleted
-
-索引：customer_id, status, promised_date, sales_owner_id, vendor_id
+  created_by        integer FK users
+  is_deleted        integer NOT NULL DEFAULT 0
+  created_at, updated_at
+  索引：customer_id, status, promised_date, sales_owner_id, vendor_id
 ```
 
 ### 6.5 环节与审核
 
 ```
 stage_templates
-  id                    bigint PK
-  code                  varchar(30) UNIQUE NOT NULL
-  seq                   int NOT NULL
-  name                  varchar(50) NOT NULL
+  id                    integer PK 自增
+  code                  text(30) UNIQUE NOT NULL
+  seq                   integer NOT NULL
+  name                  text(50) NOT NULL
   description           text
-  submit_role           varchar(20) NOT NULL       -- sales | admin
-  customer_confirm_mode varchar(10) NOT NULL       -- required | optional | on_issue | none
-  default_days          int NOT NULL
-  deliverables_json     json NOT NULL              -- 必交交付物清单
-  checklist_json        json NOT NULL              -- 审核检查项
-  is_active             bool NOT NULL DEFAULT true
+  submit_role           text NOT NULL             -- sales | admin
+  customer_confirm_mode text NOT NULL             -- required | optional | on_issue | none
+  default_days          integer NOT NULL
+  deliverables_json     text NOT NULL             -- JSON 字符串数组
+  checklist_json        text NOT NULL             -- JSON 字符串数组
+  is_active             integer NOT NULL DEFAULT 1
 
 order_stages
-  id                    bigint PK
-  order_id              bigint FK orders NOT NULL
-  template_id           bigint FK stage_templates NOT NULL
-  seq                   int NOT NULL               -- 1..5
-  name                  varchar(50) NOT NULL
-  status                varchar(20) NOT NULL DEFAULT 'not_started'
-  round                 int NOT NULL DEFAULT 0     -- 当前轮次
-  customer_confirm_mode varchar(10) NOT NULL
-  planned_date          date
-  reviewer_id           bigint FK users
-  started_at            timestamp
-  last_submitted_at     timestamp
-  internal_reviewed_at  timestamp
-  customer_confirmed_at timestamp
-  completed_at          timestamp
-  has_open_issues       bool NOT NULL DEFAULT false   -- ② 是否有缺项
+  id                    integer PK 自增
+  order_id              integer FK orders NOT NULL          -- 删除订单时级联删除
+  template_id           integer FK stage_templates NOT NULL
+  seq                   integer NOT NULL                    -- 1..5
+  name                  text(50) NOT NULL
+  status                text NOT NULL DEFAULT 'not_started' -- 取值见 4.2
+  round                 integer NOT NULL DEFAULT 0          -- 当前轮次
+  customer_confirm_mode text NOT NULL
+  planned_date          text                                -- YYYY-MM-DD
+  reviewer_id           integer FK users
+  started_at            integer
+  last_submitted_at     integer
+  internal_reviewed_at  integer
+  customer_confirmed_at integer
+  completed_at          integer
+  has_open_issues       integer NOT NULL DEFAULT 0          -- ② 是否有缺项
   issue_note            text
   skip_reason           text
   created_at, updated_at
   UNIQUE(order_id, seq)
+  索引：status
 
 stage_submissions
-  id                bigint PK
-  order_stage_id    bigint FK order_stages NOT NULL
-  round             int NOT NULL
-  submitted_by      bigint FK users NOT NULL
+  id                integer PK 自增
+  order_stage_id    integer FK order_stages NOT NULL   -- 删除环节时级联删除
+  round             integer NOT NULL
+  submitted_by      integer FK users NOT NULL
   submit_note       text
-  missing_note      text                            -- 缺件说明
-  submitted_at      timestamp NOT NULL
+  missing_note      text                               -- 缺件说明
+  submitted_at      integer NOT NULL
+  UNIQUE(order_stage_id, round)
 
 reviews
-  id                bigint PK
-  order_stage_id    bigint FK order_stages NOT NULL
-  submission_id     bigint FK stage_submissions NOT NULL
-  review_type       varchar(10) NOT NULL            -- internal | customer
-  decision          varchar(10) NOT NULL            -- approved | rejected
-  reviewer_user_id  bigint FK users                 -- 客户确认人可能不是系统用户
-  reviewer_name     varchar(50) NOT NULL
-  channel           varchar(10)                     -- system | email | wechat | phone | meeting | other
-  reason_category   varchar(30)                     -- 退回原因：design_error | unclear_requirement | customer_change | spec_violation | other
+  id                integer PK 自增
+  order_stage_id    integer FK order_stages NOT NULL   -- 删除环节时级联删除
+  submission_id     integer FK stage_submissions NOT NULL
+  review_type       text NOT NULL                      -- internal | customer
+  decision          text NOT NULL                      -- approved | rejected
+  reviewer_user_id  integer FK users                   -- 内部审核人；客户确认时是代录人
+  reviewer_name     text(50) NOT NULL                  -- 内部审核人姓名；客户确认时是客户确认人
+  channel           text                               -- system | email | wechat | phone | meeting | other
+  reason_category   text                               -- design_error | unclear_requirement | customer_change | spec_violation | other
   comment           text
-  evidence_file_id  bigint FK files
-  reviewed_at       timestamp NOT NULL
+  evidence_file_id  integer                            -- 客户确认凭证；与 files 互相引用，不加外键
+  reviewed_at       integer NOT NULL
   created_at
+  索引：order_stage_id, submission_id
 
 review_findings                                 -- 审核意见条目
-  id                bigint PK
-  order_stage_id    bigint FK order_stages NOT NULL
-  submission_id     bigint FK stage_submissions
-  review_id         bigint FK reviews
-  severity          varchar(10) NOT NULL            -- critical | major | minor
+  id                integer PK 自增
+  order_stage_id    integer FK order_stages NOT NULL
+  submission_id     integer FK stage_submissions      -- 删除提交时置空
+  review_id         integer FK reviews                -- 删除审核记录时置空
+  severity          text NOT NULL                     -- critical | major | minor
   content           text NOT NULL
-  visibility        varchar(10) NOT NULL DEFAULT 'internal'   -- internal | customer | vendor
-  status            varchar(10) NOT NULL DEFAULT 'open'       -- open | resolved | closed
+  visibility        text NOT NULL DEFAULT 'internal'  -- internal | customer | vendor
+  status            text NOT NULL DEFAULT 'open'      -- open | resolved | closed
   resolution_note   text
-  created_by        bigint FK users NOT NULL
+  created_by        integer FK users NOT NULL
   created_at
-  resolved_by       bigint FK users
-  resolved_at       timestamp
-  closed_by         bigint FK users
-  closed_at         timestamp
+  resolved_by       integer FK users
+  resolved_at       integer
+  closed_by         integer FK users
+  closed_at         integer
+  索引：order_stage_id, status
 
 stage_histories
-  id                bigint PK
-  order_id          bigint FK orders NOT NULL
-  order_stage_id    bigint FK order_stages
-  from_status       varchar(20)
-  to_status         varchar(20) NOT NULL
-  action            varchar(30) NOT NULL
-  operator_id       bigint FK users NOT NULL
+  id                integer PK 自增
+  order_id          integer FK orders NOT NULL        -- 删除订单时级联删除
+  order_stage_id    integer FK order_stages           -- 删除环节时置空
+  from_status       text(20)
+  to_status         text(20) NOT NULL
+  action            text(30) NOT NULL                 -- create | submit | assign | suspend | resume | cancel | start | skip | resubmit | approve | reject | confirm | customer_reject
+  operator_id       integer FK users NOT NULL
   remark            text
   created_at
+  索引：(order_id, created_at)
 ```
 
 ### 6.6 文件
 
 ```
 files
-  id                bigint PK
-  order_id          bigint FK orders NOT NULL
-  order_stage_id    bigint FK order_stages          -- 订单级资料为空
-  submission_id     bigint FK stage_submissions     -- 提交后绑定到轮次
-  finding_id        bigint FK review_findings       -- 意见附件
-  review_id         bigint FK reviews               -- 客户确认凭证
-  category          varchar(20) NOT NULL            -- input | deliverable | evidence | attachment | other
-  original_name     varchar(255) NOT NULL
-  relative_path     varchar(500)                    -- 文件夹上传时的相对路径（第二优先级）
-  file_ext          varchar(20)
-  file_size         bigint NOT NULL
-  sha256            varchar(64) NOT NULL
-  storage_key       varchar(500) NOT NULL
-  version           int NOT NULL DEFAULT 1
-  is_latest         bool NOT NULL DEFAULT true
-  uploaded_by       bigint FK users NOT NULL
-  uploaded_at       timestamp NOT NULL
-  is_deleted        bool NOT NULL DEFAULT false
-  deleted_by        bigint FK users
-  deleted_at        timestamp
+  id                integer PK 自增
+  order_id          integer FK orders NOT NULL          -- 删除订单时级联删除
+  order_stage_id    integer FK order_stages             -- 订单级资料为空；删除环节时置空
+  submission_id     integer FK stage_submissions        -- 随提交归档后绑定到轮次；删除提交时置空
+  finding_id        integer FK review_findings          -- 意见附件；删除意见时置空
+  review_id         integer                             -- 客户确认凭证；与 reviews 互相引用，不加外键
+  category          text NOT NULL                       -- input | deliverable | evidence | attachment | other
+  original_name     text(255) NOT NULL
+  relative_path     text(500)                           -- 预留：文件夹上传时的相对路径；当前写入的值与 storage_key 相同
+  file_ext          text(20)
+  file_size         integer NOT NULL
+  sha256            text(64) NOT NULL
+  storage_key       text(500) NOT NULL
+  version           integer NOT NULL DEFAULT 1
+  is_latest         integer NOT NULL DEFAULT 1
+  uploaded_by       integer FK users NOT NULL
+  uploaded_at       integer NOT NULL
+  is_deleted        integer NOT NULL DEFAULT 0
+  deleted_by        integer FK users
+  deleted_at        integer
 
 索引：
   (order_id, sha256)                               -- 重复检测
   (order_id, order_stage_id, category, original_name)   -- 版本键
-  (order_id, submission_id)
+  submission_id
 ```
 
 ### 6.7 系统
 
 ```
 audit_logs
-  id            bigint PK
-  actor_id      bigint FK users
-  actor_name    varchar(50)
-  action        varchar(50) NOT NULL
-  entity_type   varchar(30) NOT NULL
-  entity_id     bigint NOT NULL
-  before_json   json
-  after_json    json
-  ip            varchar(45)
-  user_agent    varchar(300)
-  created_at    timestamp NOT NULL
+  id            integer PK 自增
+  actor_id      integer FK users                    -- 删除用户时置空
+  actor_name    text(50)
+  action        text(50) NOT NULL                   -- 如 order.assign、stage.approve、file.download
+  entity_type   text(30) NOT NULL
+  entity_id     integer
+  before_json   text                                -- JSON
+  after_json    text                                -- JSON
+  ip            text(45)
+  user_agent    text(300)
+  created_at    integer NOT NULL
+  索引：(entity_type, entity_id), actor_id, created_at
 
 notifications
-  id            bigint PK
-  user_id       bigint FK users NOT NULL
-  type          varchar(30) NOT NULL
-  title         varchar(200) NOT NULL
+  id            integer PK 自增
+  user_id       integer FK users NOT NULL           -- 删除用户时级联删除
+  type          text(30) NOT NULL
+  title         text(200) NOT NULL
   content       text
-  link_url      varchar(300)
-  is_read       bool NOT NULL DEFAULT false
-  created_at, read_at
+  link_url      text(300)
+  is_read       integer NOT NULL DEFAULT 0
+  read_at       integer
+  created_at
+  索引：(user_id, is_read)
 
 sys_configs
-  key           varchar(50) PK
+  key           text PK
   value         text NOT NULL
-  description   varchar(200)
-  updated_by    bigint FK users
+  description   text(200)
+  updated_by    integer FK users
   updated_at
 
 sequences
-  seq_key       varchar(50) PK                     -- 如 SO-20261216
-  current_value int NOT NULL DEFAULT 0
+  seq_key       text PK                             -- 如 SO-20261216、C、V
+  current_value integer NOT NULL DEFAULT 0
 ```
+
+初始配置：`sales_data_scope=own`、`max_upload_mb=1024`、`due_soon_days=2`、`order_no_prefix=SO`（`order_no_prefix` 目前没有被读取，订单号前缀写死为 `SO`）。
 
 ---
 
 ## 7. 接口清单
 
-约定：前缀 `/api`；JSON；分页返回 `{ items, total, page, pageSize }`；错误返回 `{ error: { code, message } }`；权限不足返回 403。
+约定：前缀 `/api`；JSON；分页返回 `{ items, total, page, pageSize }`（默认每页 20，最大 200）；错误返回 `{ error: { code, message, details? } }`；未登录 401，无权限 403。
 
-| 分类 | 方法与路径 | 说明 | 权限 |
-|---|---|---|---|
-| 认证 | POST `/auth/login` | 登录 | 公开 |
-| 认证 | POST `/auth/logout` | 登出 | 登录用户 |
-| 认证 | GET `/auth/me` | 当前用户与权限 | 登录用户 |
-| 认证 | PUT `/auth/password` | 修改密码 | 登录用户 |
-| 用户 | GET / POST `/users` | 用户列表 / 新建 | admin |
-| 用户 | PUT `/users/{id}` | 编辑、停用、重置密码 | admin |
-| 用户 | PUT `/users/{id}/roles` | 分配角色 | admin |
-| 角色 | GET `/roles` | 角色与权限点 | 登录用户 |
-| 角色 | PUT `/roles/{id}/permissions` | 配置角色权限 | admin |
-| 客户 | GET / POST `/customers` | 列表 / 新建 | customer:view / create |
-| 客户 | GET / PUT / DELETE `/customers/{id}` | 详情 / 编辑 / 删除 | 按数据范围 |
-| 客户 | GET / POST `/customers/{id}/contacts` | 联系人 | 按数据范围 |
-| 客户 | PUT / DELETE `/contacts/{id}` | 编辑 / 删除联系人 | 按数据范围 |
-| 客户 | GET / POST `/customers/{id}/followups` | 跟进记录 | 按数据范围 |
-| 客户 | GET `/customers/{id}/orders` | 客户订单历史 | 按数据范围 |
-| 设计公司 | GET / POST `/vendors` | 列表 / 新建 | vendor:view / manage |
-| 设计公司 | PUT `/vendors/{id}` | 编辑 | vendor:manage |
-| 订单 | GET / POST `/orders` | 列表（筛选、分页）/ 新建 | order:view / create |
-| 订单 | GET `/orders/export` | 导出 Excel | order:export |
-| 订单 | GET / PUT `/orders/{id}` | 详情 / 编辑 | order:view / edit |
-| 订单 | POST `/orders/{id}/submit` | 草稿提交 | order:edit |
-| 订单 | POST `/orders/{id}/assign` | 派单 | order:assign |
-| 订单 | POST `/orders/{id}/suspend` | 挂起 | order:suspend |
-| 订单 | POST `/orders/{id}/resume` | 恢复 | order:suspend |
-| 订单 | POST `/orders/{id}/cancel` | 取消 | order:cancel |
-| 订单 | GET `/orders/{id}/timeline` | 时间轴 | order:view |
-| 环节 | GET `/orders/{id}/stages` | 5 个环节及历史 | order:view |
-| 环节 | POST `/orders/{id}/stages/{seq}/start` | 开始 | stage:start |
-| 环节 | POST `/orders/{id}/stages/{seq}/skip` | 跳过 | stage:skip |
-| 环节 | POST `/orders/{id}/stages/{seq}/submit` | 提交 / 重新提交 | stage:submit |
-| 环节 | POST `/orders/{id}/stages/{seq}/review` | 内部审核 | stage:review |
-| 环节 | POST `/orders/{id}/stages/{seq}/confirm` | 代录客户确认 | stage:confirm |
-| 意见 | GET / POST `/stages/{stageId}/findings` | 意见列表 / 新增 | finding:create |
-| 意见 | PUT `/findings/{id}/resolve` | 填写整改说明 | finding:resolve |
-| 意见 | PUT `/findings/{id}/close` | 关闭 | finding:close |
-| 文件 | POST `/orders/{id}/files` | 上传（multipart；参数：环节、类别、关联对象） | file:upload |
-| 文件 | GET `/orders/{id}/files` | 文件树（按环节、轮次分组） | order:view |
-| 文件 | GET `/files/{id}/download` | 下载（记日志） | file:download |
-| 文件 | GET `/files/{id}/preview` | 在线预览（图片、PDF） | file:download |
-| 文件 | GET `/files/{id}/versions` | 同一文件的全部版本 | order:view |
-| 文件 | GET `/submissions/{id}/zip` | 按轮次打包 | file:download |
-| 文件 | GET `/orders/{id}/zip` | 整单打包 | file:download |
-| 文件 | GET `/orders/{id}/stages/{seq}/manifest` | 导出交付清单 | order:view |
-| 文件 | DELETE `/files/{id}` | 删除未提交文件 | 本人 |
-| 文件 | POST `/files/{id}/restore` | 从回收站恢复 | admin |
-| 待办 | GET `/todos` | 待办统计与列表 | 登录用户 |
-| 通知 | GET `/notifications` | 站内消息 | 登录用户 |
-| 通知 | PUT `/notifications/{id}/read` | 已读 | 登录用户 |
-| 通知 | PUT `/notifications/read-all` | 全部已读 | 登录用户 |
-| 统计 | GET `/reports/overview` | 状态分布、环节分布、超期清单 | report:view |
-| 系统 | GET `/audit-logs` | 操作日志 | admin |
-| 系统 | GET / PUT `/configs` | 系统配置 | admin |
-| 系统 | GET `/stage-templates` | 环节模板 | 登录用户 |
-| 系统 | GET `/health` | 健康检查 | 公开 |
+通用规则：
+
+- 登录态是 httpOnly Cookie `oms_token`（JWT），默认 12 小时。
+- 写操作必须带请求头 `X-Requested-With`，否则 403。
+- 首次登录或密码被重置后，除 `/auth/me`、`/auth/password`、`/auth/logout` 外的接口都返回 403 `MUST_CHANGE_PASSWORD`。
+- 错误代码：`VALIDATION_ERROR`（400）、`BAD_REQUEST`（400）、`UNAUTHORIZED`（401）、`FORBIDDEN`（403）、`NOT_FOUND`（404）、`CONFLICT`（409）、`FILE_TOO_LARGE`（413）、`TOO_MANY_ATTEMPTS`（429）、`INTERNAL_ERROR`（500）。
+
+| 分类 | 方法与路径 | 说明 | 权限 | 状态 |
+|---|---|---|---|---|
+| 认证 | POST `/auth/login` | 登录；连续 5 次失败锁定 15 分钟 | 公开 | 已实现 |
+| 认证 | POST `/auth/logout` | 登出 | 登录用户 | 已实现 |
+| 认证 | GET `/auth/me` | 当前用户、角色与权限点 | 登录用户 | 已实现 |
+| 认证 | PUT `/auth/password` | 修改密码 | 登录用户 | 已实现 |
+| 用户 | GET / POST `/users` | 用户列表 / 新建（首次登录须改密） | system:users | 已实现 |
+| 用户 | PUT `/users/{id}` | 编辑、停用 / 启用、重置密码 | system:users | 已实现 |
+| 用户 | PUT `/users/{id}/roles` | 分配角色 | system:users | 已实现 |
+| 角色 | GET `/roles` | 角色与权限点 | 登录用户 | 已实现 |
+| 角色 | PUT `/roles/{id}/permissions` | 配置角色权限 | system:roles | 已实现 |
+| 客户 | GET / POST `/customers` | 列表 / 新建 | customer:view / create | 已实现 |
+| 客户 | GET / PUT / DELETE `/customers/{id}` | 详情 / 编辑 / 删除（有未取消订单时不可删） | 按数据范围 | 已实现 |
+| 客户 | GET / POST `/customers/{id}/contacts` | 联系人 | 按数据范围 | 已实现 |
+| 客户 | PUT / DELETE `/contacts/{id}` | 编辑 / 删除联系人 | contact:manage | 已实现 |
+| 客户 | GET / POST `/customers/{id}/followups` | 跟进记录 | 按数据范围 | 已实现 |
+| 客户 | GET `/customers/{id}/orders` | 客户订单历史 | order:view | 已实现 |
+| 设计公司 | GET / POST `/vendors` | 列表 / 新建 | vendor:view / manage | 已实现 |
+| 设计公司 | PUT `/vendors/{id}` | 编辑 | vendor:manage | 已实现 |
+| 订单 | GET / POST `/orders` | 列表（筛选、分页、排序）/ 新建 | order:view / create | 已实现 |
+| 订单 | GET `/orders/export` | 导出 Excel | order:export | 未实现 |
+| 订单 | GET / PUT `/orders/{id}` | 详情 / 编辑 | order:view / edit | 已实现 |
+| 订单 | POST `/orders/{id}/submit` | 草稿提交 | order:edit | 已实现 |
+| 订单 | POST `/orders/{id}/assign` | 派单 / 重新派单，返回 `warnings` | order:assign | 已实现 |
+| 订单 | POST `/orders/{id}/suspend` | 挂起 | order:suspend | 已实现 |
+| 订单 | POST `/orders/{id}/resume` | 恢复 | order:suspend | 已实现 |
+| 订单 | POST `/orders/{id}/cancel` | 取消 | order:cancel | 已实现 |
+| 订单 | GET `/orders/{id}/timeline` | 时间轴（最近 200 条） | order:view | 已实现 |
+| 环节 | GET `/orders/{id}/stages` | 5 个环节及提交、审核、意见、文件 | order:view | 已实现 |
+| 环节 | POST `/orders/{id}/stages/{seq}/start` | 开始 | stage:start | 已实现 |
+| 环节 | POST `/orders/{id}/stages/{seq}/skip` | 跳过 | stage:skip | 已实现 |
+| 环节 | POST `/orders/{id}/stages/{seq}/submit` | 提交 / 重新提交 | stage:submit | 已实现 |
+| 环节 | POST `/orders/{id}/stages/{seq}/review` | 内部审核（退回时可附意见） | stage:review | 已实现 |
+| 环节 | POST `/orders/{id}/stages/{seq}/confirm` | 代录客户确认 | stage:confirm | 已实现 |
+| 意见 | GET / POST `/stages/{stageId}/findings` | 意见列表 / 新增（可带附件） | order:view / finding:create | 已实现 |
+| 意见 | PUT `/findings/{id}/resolve` | 填写整改说明 | finding:resolve | 已实现 |
+| 意见 | PUT `/findings/{id}/close` | 关闭 | finding:close | 已实现 |
+| 文件 | POST `/orders/{id}/files` | 上传（multipart；字段 `category`、`stageSeq`，文件字段 `files`，单次最多 20 个） | file:upload | 已实现 |
+| 文件 | GET `/orders/{id}/files` | 订单全部文件（含历史版本） | file:download | 已实现 |
+| 文件 | GET `/files/{id}/download` | 下载（记日志） | file:download | 已实现 |
+| 文件 | GET `/files/{id}/preview` | 在线预览（图片、PDF；记日志） | file:download | 已实现 |
+| 文件 | GET `/files/{id}/versions` | 同一文件的全部版本 | order:view | 未实现（版本信息已含在文件列表里） |
+| 文件 | GET `/submissions/{id}/zip` | 按轮次打包 | file:download | 未实现 |
+| 文件 | GET `/orders/{id}/zip` | 整单打包 | file:download | 未实现 |
+| 文件 | GET `/orders/{id}/stages/{seq}/manifest` | 导出交付清单 | order:view | 未实现 |
+| 文件 | DELETE `/files/{id}` | 删除未归档文件（软删除） | file:delete | 已实现 |
+| 文件 | POST `/files/{id}/restore` | 从回收站恢复 | file:restore | 未实现 |
+| 待办 | GET `/todos` | 待办统计与列表 | 登录用户 | 未实现 |
+| 通知 | GET `/notifications` | 站内消息 | 登录用户 | 未实现（消息已在流程中写入表） |
+| 通知 | PUT `/notifications/{id}/read` | 已读 | 登录用户 | 未实现 |
+| 通知 | PUT `/notifications/read-all` | 全部已读 | 登录用户 | 未实现 |
+| 统计 | GET `/reports/overview` | 状态分布、环节分布、超期清单 | report:view | 未实现 |
+| 系统 | GET `/audit-logs` | 操作日志 | system:audit | 未实现 |
+| 系统 | GET / PUT `/configs` | 系统配置 | system:config | 未实现 |
+| 系统 | GET `/stage-templates` | 环节模板 | 登录用户 | 未实现（模板内容随订单和环节详情返回） |
+| 系统 | GET `/health` | 健康检查 | 公开 | 已实现 |
+
+订单列表的查询参数：`keyword`、`status`、`stage`、`customerId`、`salesOwnerId`、`pmOwnerId`、`vendorId`、`promisedFrom`、`promisedTo`、`overdue`、`mine`、`sort`（`created_desc` | `promised_asc` | `promised_desc`）、`page`、`pageSize`。
 
 ---
 
@@ -705,90 +806,100 @@ sequences
 
 ### 8.1 编号规则
 
-| 对象 | 规则 | 示例 |
-|---|---|---|
-| 订单 | `SO-` + 创建日期 + `-` + 当日 3 位流水 | SO-20261216-001 |
-| 客户 | `C-` + 4 位流水 | C-0001 |
-| 设计公司 | `V-` + 3 位流水 | V-001 |
+| 对象 | 规则 | 示例 | 流水键 |
+|---|---|---|---|
+| 订单 | `SO-` + 创建日期 + `-` + 当日 3 位流水 | SO-20261216-001 | `SO-20261216` |
+| 客户 | `C-` + 4 位流水 | C-0001 | `C` |
+| 设计公司 | `V-` + 3 位流水 | V-001 | `V` |
+
+流水号存在 `sequences` 表，在事务里原子递增。
 
 ### 8.2 文件分类与归档
 
-| 类别 | 代码 | 归属 | 上传人 | 说明 |
+| 类别 | 代码 | 归属 | 界面入口 | 说明 |
 |---|---|---|---|---|
-| 输入资料 | input | 订单级，或环节 ①② | sales / admin | 客户提供的原理图、网表、BOM、封装、结构图、要求 |
-| 交付物 | deliverable | 环节 + 轮次 | admin（环节 ① 销售也可） | 设计公司产出，管理员代为上传 |
-| 确认凭证 | evidence | 客户确认记录 | sales / admin | 邮件截图、聊天记录 |
-| 意见附件 | attachment | 审核意见 | reviewer / admin | 截图标注 |
-| 其他 | other | 订单级 | 全部 | 合同、报价等 |
+| 输入资料 | input | 订单级，或任一环节 | "文件"页签的"上传资料"；环节提交区的"上传输入资料" | 客户提供的原理图、网表、BOM、封装、结构图、要求 |
+| 交付物 | deliverable | 环节 | 环节提交区拖拽上传；"文件"页签各环节卡片 | 设计公司产出，管理员代为上传 |
+| 确认凭证 | evidence | 客户确认记录 | 代录客户确认弹窗（粘贴截图或添加图片） | 邮件截图、聊天记录 |
+| 意见附件 | attachment | 审核意见 | 退回弹窗、添加意见弹窗（粘贴截图或添加图片） | 截图标注 |
+| 其他 | other | 订单级 | 暂无 | 合同、报价等 |
 
-订单详情的"文件"页签按下面的结构展示：
+接口不按类别限制上传者的角色；界面按场景提供入口。
+
+订单详情的"文件"页签：
 
 ```
-订单资料
- ├─ 输入资料（3）                                   [上传]
- ├─ 环节 ① 原理图定稿确认
- │    └─ 第 1 轮（12-03 提交）                      [打包下载]
- │         原理图.pdf              v2  最新   3.2 MB   12-03 10:12  王销售
- │         原理图源文件.zip        v1         8.1 MB   12-02 16:40  王销售
- ├─ 环节 ③ 布局完成确认
- │    ├─ 第 1 轮（12-09 退回）                      [打包下载]
- │    └─ 第 2 轮（12-11 提交，待审核）              [打包下载]
- ├─ 凭证与附件（5）
- └─ 回收站（管理员可见）
+订单资料                                        [上传资料]
+  原理图.pdf            输入资料  未提交    v2  最新    3.2 MB   12-02 16:40  王销售
+1. 原理图定稿确认                              [上传交付物]
+  原理图源文件.zip      交付物    第 1 轮  v1          8.1 MB   12-02 16:40  王销售
+3. 布局完成确认                                [上传交付物]
+  电机驱动板_v1.pcb     交付物    第 1 轮  v1  旧版本  5.1 MB   12-08 10:05  张工
+  电机驱动板_v2.pcb     交付物    第 2 轮  v2  最新    5.4 MB   12-11 14:30  张工
+  布局图.png            交付物    第 2 轮  v1  最新    1.1 MB   12-11 14:30  张工
+  截图-20261209.png     意见附件  —        v1  最新    0.3 MB   12-09 09:12  李工
+5. 最终交付审核                                [上传交付物]
+  …
 ```
+
+每张卡片列出该环节下的全部文件：已随提交归档的、尚未提交的、意见附件和确认凭证。回收站不显示。
 
 ### 8.3 版本规则
 
 - **版本键** = 订单 + 环节 + 类别 + 原始文件名。同一版本键再次上传，版本号 +1，旧版本保留并标记为非最新。
 - 不提供覆盖上传。文件内容一旦落盘不再修改。
 - 跨轮次延续：第 2 轮上传同名文件时版本号继续递增（如 v3），同时绑定到第 2 轮。
-- 文件随环节提交时绑定到当轮提交，绑定后不可删除；未绑定的文件可由上传人删除。
-- 列表中显示版本号和"最新"标记，可查看同一文件的全部版本并下载任意版本。
+- 文件随环节提交时绑定到当轮提交（交付物、输入资料、其他三类），绑定后不可删除；未绑定的文件可由上传人删除，管理员可删任何人的。
+- 列表中显示版本号和"最新 / 旧版本"标记，可下载任意版本。
 
 ### 8.4 上传
 
-- 支持多文件选择与拖拽上传，显示进度，失败可重试。
-- 单文件上限 1 GB（配置项）；禁止可执行扩展名（exe、bat、cmd、ps1、msi、vbs、js、dll 等）。
-- 流程：写入临时文件 → 计算 sha256 → 移到正式存储位置 → 写元数据。任一步失败则清理临时文件，不留半成品。
-- **重复检测**：同一订单内已存在相同 sha256 的文件时拒绝上传，并提示已有文件的位置和版本。
-- 第二优先级：文件夹上传（保留相对路径）、大文件分片续传。
+- 支持多文件选择与拖拽上传。前端每次请求只传一个文件，单个失败不影响其他文件；失败时弹出原因，重新选择即可重试。没有进度条，按钮显示上传中。
+- 单文件上限由配置项 `max_upload_mb` 控制（默认 1024 MB），启动时读取；空文件拒绝；禁止可执行扩展名（exe、bat、cmd、ps1、msi、vbs、js、dll、com、scr、jar、reg、sh）。
+- 流程：流式写入临时文件并计算 sha256 → 移到正式存储位置 → 写元数据。任一步失败则清理临时文件，不留半成品；启动时清理上次中断留下的临时文件。
+- 文件名只取基本名，去掉路径分隔符、控制字符和 `<>:"|?*`，最长 200 字符。
+- **重复检测**：同一订单内已存在相同 sha256 的未删除文件时拒绝上传（409），并提示已有文件的名称。
+- 【未实现】文件夹上传（保留相对路径）、大文件分片续传。
 
 ### 8.5 下载与打包
 
-| 方式 | 内容 | 用途 |
-|---|---|---|
-| 单文件 | 1 个文件 | 日常查看 |
-| 按轮次打包 | 该轮全部交付物 + `文件清单.txt` + `提交说明.txt` | 给审核人或客户看 |
-| 整单打包 | 输入资料 + 各环节各轮次，按目录分层 | 订单归档、交接 |
-| 交付包 | ⑤ 的交付物 + `交付清单.xlsx` | 正式交付，命名 `{订单号}_{板名}_交付包_{日期}.zip` |
+| 方式 | 内容 | 用途 | 状态 |
+|---|---|---|---|
+| 单文件 | 1 个文件 | 日常查看 | 已实现 |
+| 按轮次打包 | 该轮全部交付物 + `文件清单.txt` + `提交说明.txt` | 给审核人或客户看 | 未实现 |
+| 整单打包 | 输入资料 + 各环节各轮次，按目录分层 | 订单归档、交接 | 未实现 |
+| 交付包 | ⑤ 的交付物 + `交付清单.xlsx` | 正式交付，命名 `{订单号}_{板名}_交付包_{日期}.zip` | 未实现 |
 
 `文件清单.txt` 内容：文件名、版本、大小、sha256、上传人、上传时间。
 
 ### 8.6 预览
 
-- 图片（png、jpg）和 PDF 在浏览器内直接预览；其他类型只提供下载。
-- 预览同样经过后端鉴权，响应头 `Cache-Control: private, no-store`。
-- 第二优先级：Gerber 与 3D 在线预览、预览水印（用户名 + 时间）。
+- 图片（png、jpg、jpeg、gif、webp、bmp）和 PDF 在浏览器内直接预览；其他类型只提供下载。SVG 能内嵌脚本，不在预览之列。
+- 预览同样经过后端鉴权，响应头 `Cache-Control: private, no-store`、`X-Content-Type-Options: nosniff`。
+- 【未实现】Gerber 与 3D 在线预览、预览水印（用户名 + 时间）。
 
-### 8.7 交付清单
+### 8.7 交付清单【未实现】
 
 环节 ⑤ 提交时生成交付清单（Excel）：文件名、版本、大小、sha256、上传人、提交时间。客户确认记录关联到该轮提交，所以清单就是"客户确认了哪些文件"的证据。
 
 ### 8.8 权限与保密
 
-- 下载与预览都要通过订单查看权限校验。
-- 每次下载写审计日志：人、时间、IP、文件。
-- 文件存储目录不作为静态目录对外暴露，所有文件都经后端读取；响应带 `X-Content-Type-Options: nosniff`，下载一律用附件方式。
+- 下载与预览都要通过订单查看权限和 `file:download` 校验。
+- 每次下载、预览写审计日志：人、时间、IP、文件名、版本。
+- 文件存储目录不作为静态目录对外暴露，所有文件都经后端读取；下载一律用附件方式（`Content-Disposition: attachment`）。
+- 存储键来自文件名等外部输入，落盘前校验不越出存储根目录。
 
 ### 8.9 回收站
 
-删除是软删除。已删除文件进入回收站，管理员可恢复；订单详情默认不显示已删除文件。
+- 删除是软删除，记录删除人和时间；已删除的文件不再出现在文件列表和重复检测里。
+- 【未实现】回收站列表与恢复（`file:restore` 权限点已预留）。
 
 ### 8.10 存储与备份
 
-- 存储键：环节文件 `orders/{订单号}/stage-{n}/r{轮次}/v{版本}/{随机串}_{原文件名}`；订单级资料 `orders/{订单号}/order/v{版本}/{随机串}_{原文件名}`。`r{轮次}` 为文件所属的提交轮次，未提交时取下一轮。
-- 文件目录每日增量备份，与数据库备份同一任务。
-- 第二优先级：容量统计（总量、按订单）、跨订单文件名搜索。
+- 存储键：环节文件 `orders/{订单号}/stage-{n}/r{轮次}/v{版本}/{随机串}_{原文件名}`；订单级资料 `orders/{订单号}/order/v{版本}/{随机串}_{原文件名}`。`r{轮次}` 为文件上传时该环节的下一轮。
+- 上传临时文件放在数据目录的 `tmp/` 下。
+- 存储接口：`commit`（临时文件移到正式位置）、`createReadStream`、`exists`、`remove`。现在只有本地磁盘实现。
+- 【未实现】文件目录每日增量备份（与数据库备份同一任务）、容量统计（总量、按订单）、跨订单文件名搜索。
 
 ---
 
@@ -798,12 +909,13 @@ sequences
 
 | 端 | 选型 |
 |---|---|
-| 后端 | Node.js 24、TypeScript、Fastify、Zod、Drizzle ORM、better-sqlite3（预编译二进制）。安装失败时改用 Node 内置 `node:sqlite` 加 Drizzle `sqlite-proxy` 驱动，并补事务互斥锁 |
-| 后端辅助 | `@fastify/cookie`、`@fastify/jwt`、`@fastify/multipart`、`@fastify/static`、exceljs（导出）、archiver（打包） |
-| 前端 | React 18.3（与 Ant Design 5 兼容最稳）、TypeScript、Vite、Ant Design 5、TanStack Query、React Router、dayjs |
-| 测试 | Vitest（状态机单元测试、接口集成测试） |
+| 后端 | Node.js 24、TypeScript 7、Fastify 5、Zod 4、Drizzle ORM、better-sqlite3（预编译二进制） |
+| 后端辅助 | `@fastify/cookie`、`@fastify/jwt`、`@fastify/multipart`、`@fastify/static` |
+| 前端 | React 18.3、TypeScript、Vite 8、Ant Design 5、TanStack Query 5、React Router 6、dayjs |
+| 测试 | Vitest（状态机单元测试、接口集成测试）；端到端冒烟测试用 playwright-core 驱动本机 Edge |
 
-版本以安装时的稳定版为准。密码哈希用 Node 内置 `crypto.scrypt`，不引入原生依赖。
+- 密码哈希用 Node 内置 `crypto.scrypt`，不引入原生依赖。
+- 【未实现】Excel 导出（exceljs）、打包下载（archiver）。
 
 ### 9.2 目录结构
 
@@ -813,72 +925,92 @@ sequences
 ├─ backend/
 │  ├─ src/
 │  │  ├─ server.ts                 启动入口
-│  │  ├─ app.ts                    Fastify 装配
+│  │  ├─ app.ts                    Fastify 装配（迁移、种子、插件、路由、托管前端）
 │  │  ├─ config.ts                 环境变量
 │  │  ├─ db/
 │  │  │  ├─ schema/                Drizzle 表定义（按模块）
 │  │  │  ├─ index.ts               连接
 │  │  │  ├─ migrate.ts
-│  │  │  └─ seed.ts                角色、权限、环节模板、管理员账号
+│  │  │  ├─ seed.ts                权限点、角色、环节模板、系统配置、管理员账号
+│  │  │  └─ seed-cli.ts
 │  │  ├─ core/
-│  │  │  ├─ auth.ts                JWT 校验
-│  │  │  ├─ rbac.ts                权限守卫、数据范围
+│  │  │  ├─ auth.ts                JWT 校验与登录用户
+│  │  │  ├─ rbac.ts                权限守卫
+│  │  │  ├─ scope.ts               数据范围
 │  │  │  ├─ audit.ts               审计
+│  │  │  ├─ notify.ts              站内消息
 │  │  │  ├─ errors.ts              统一异常
-│  │  │  └─ storage/               存储接口 + 本地实现（+ S3，第二期）
+│  │  │  ├─ pagination.ts          分页
+│  │  │  ├─ password.ts            scrypt 哈希
+│  │  │  ├─ sequence.ts            编号流水
+│  │  │  ├─ config.ts              系统配置读取
+│  │  │  ├─ datetime.ts            东八区日期计算
+│  │  │  └─ storage.ts             存储接口 + 本地实现
 │  │  ├─ modules/
 │  │  │  ├─ auth/  iam/  customer/  vendor/  order/
 │  │  │  ├─ workflow/              环节、提交、审核、确认、意见、状态机
-│  │  │  ├─ file/  notification/  report/  system/
-│  │  └─ jobs/                     到期提醒、备份
+│  │  │  └─ file/                  上传、下载、预览、版本、归档绑定
+│  │  └─ （待建）notification/  report/  system/  jobs/
 │  ├─ drizzle/                     迁移文件
 │  ├─ tests/
 │  └─ package.json
 ├─ frontend/
 │  ├─ src/
-│  │  ├─ api/  components/  pages/  hooks/  stores/  router/  types/
+│  │  ├─ api/                      接口封装（client.ts、index.ts）
+│  │  ├─ components/               AppLayout、FileTable、FileUploader、CommentInput
+│  │  ├─ pages/                    登录、改密、订单、客户、设计公司、用户；order/StagePanel
+│  │  ├─ auth.tsx                  登录状态与权限判断
+│  │  ├─ format.ts                 字典文案与格式化
+│  │  ├─ types.ts                  接口数据类型
+│  │  └─ App.tsx  main.tsx  index.css
+│  ├─ e2e/                         端到端冒烟测试（run.ts、smoke.mjs）
 │  └─ package.json
-├─ deploy/
-│  ├─ lan/                         启动脚本、备份脚本、注册 Windows 服务
-│  └─ cloud/                       Dockerfile、docker-compose.yml、nginx.conf
 └─ README.md
 
 运行时数据（不入代码仓库）：D:\pcb-oms-data\
   ├─ db/oms.sqlite
   ├─ files/orders/...
-  └─ backups/
+  ├─ tmp/                          上传临时文件
+  ├─ backups/                      （备份脚本未实现）
+  └─ .jwt-secret                   自动生成的 JWT 密钥
 ```
 
 ### 9.3 关键实现约定
 
-- **认证**：JWT 放在 httpOnly Cookie，`SameSite=Strict`；写操作要求请求头带 `X-Requested-With`，防跨站请求伪造。
-- **权限**：每个路由声明所需权限点，统一守卫检查；数据范围在查询层注入过滤条件；资源级校验（如"只能审核分配给自己的环节"）在服务层完成。
-- **状态机**：写成纯函数（当前状态 + 操作 + 上下文 → 下一状态），守卫条件单独成函数，便于单元测试。业务代码不允许直接改状态字段。
-- **审计**：状态变更、审核决定、文件上传下载、导出、登录都写 `audit_logs`。
-- **文件存储**：接口 `put / get / delete / stat`，本地实现按存储键落盘；第二期加 S3 / OSS 实现，业务代码不动。
-- **通知**：本期只写 `notifications` 表，前端轮询未读数；到期提醒由每日定时任务生成。
-- **备份**：SQLite 在线备份 API + 文件目录增量复制到备份目录，保留 30 天；Windows 任务计划每日执行。
-- **配置**：`.env` 存放端口、数据目录、JWT 密钥、备份路径。
+- **认证**：JWT 放在 httpOnly Cookie `oms_token`，`SameSite=Strict`；会话时长取 `SESSION_HOURS`（默认 12 小时）。写操作要求请求头带 `X-Requested-With`，防跨站请求伪造。登录连续失败 5 次锁定 15 分钟（进程内计数，重启清零）。首次登录或密码被重置后强制改密。JWT 密钥取 `JWT_SECRET`，未设置时在数据目录生成并保存 `.jwt-secret`。
+- **权限**：每个路由声明所需权限点（`requirePerm`），统一守卫检查；数据范围在查询层注入过滤条件；资源级校验（如"只能审核分配给自己的环节""只能删除自己上传的文件"）在服务层完成。
+- **状态机**：`state-machine.ts` 是纯函数（当前状态 + 操作 + 上下文 → 下一状态），前置条件、权限、数据写入在服务层。业务代码不允许直接改状态字段。
+- **审计**：登录、用户与角色变更、客户、设计公司、订单、环节动作、审核意见、文件上传 / 下载 / 预览 / 删除都写 `audit_logs`。动作名形如 `order.assign`、`stage.approve`、`file.download`。
+- **文件存储**：接口 `FileStorage`（`commit` / `createReadStream` / `exists` / `remove`），本地实现按存储键落盘；第二期加 S3 / OSS 实现，业务代码不动。
+- **通知**：提交、审核、客户确认时在同一事务里写 `notifications` 表，不通知操作人自己。【未实现】查询接口、界面、到期提醒定时任务。
+- **备份**：【未实现】SQLite 在线备份 + 文件目录增量复制到备份目录，保留 30 天；Windows 任务计划每日执行。
+- **配置**：`.env` 存放端口、数据目录、数据库与文件路径、备份路径、会话时长、Cookie 安全、JWT 密钥、管理员初始密码。
 
 ---
 
-## 10. 实施步骤
+## 10. 实施进度
 
-| 步骤 | 内容 | 产出 |
-|---|---|---|
-| 1 | 环境准备：安装 Git，初始化仓库 | 可提交代码的仓库 |
-| 2 | 后端骨架：配置、数据库、迁移、种子数据 | 可启动的服务，管理员可登录 |
-| 3 | 认证与权限：登录、当前用户、权限守卫、数据范围、审计 | 权限矩阵落地 |
-| 4 | 主数据：用户、角色、客户、联系人、设计公司 | 可维护基础档案 |
-| 5 | 订单：新建、编辑、列表筛选、详情、派单、挂起、取消 | 订单台账可用 |
-| 6 | 审核点：状态机、提交、审核、确认、意见、历史 | 核心流程跑通 |
-| 7 | 文件：批量上传与重复检测、版本、预览、打包下载、交付清单、回收站、下载日志 | 文件管理可用 |
-| 8 | 工作台、待办、通知、统计、时间轴 | 日常可用 |
-| 9 | 前端：按第 3 章页面实现并联调 | 可操作的界面 |
-| 10 | 部署：前端打包由后端托管、启动脚本、备份脚本、多机访问验证 | 局域网可用 |
-| 11 | 验收：用真实订单走一遍，修复问题 | 通过验收标准 |
+| 步骤 | 内容 | 状态 | 说明 |
+|---|---|---|---|
+| 1 | 环境准备：安装 Git，初始化仓库 | 已完成 | |
+| 2 | 后端骨架：配置、数据库、迁移、种子数据 | 已完成 | |
+| 3 | 认证与权限：登录、当前用户、权限守卫、数据范围、审计 | 已完成 | |
+| 4 | 主数据：用户、角色、客户、联系人、设计公司 | 大部分完成 | 联系人、跟进记录有接口无界面 |
+| 5 | 订单：新建、编辑、列表筛选、详情、派单、挂起、取消 | 大部分完成 | 编辑有接口无界面；导出未做 |
+| 6 | 审核点：状态机、提交、审核、确认、意见、历史 | 已完成 | |
+| 7 | 文件：批量上传与重复检测、版本、预览、打包下载、交付清单、回收站、下载日志 | 大部分完成 | 打包下载、交付清单、回收站恢复未做 |
+| 8 | 工作台、待办、通知、统计、时间轴 | 部分 | 时间轴已完成；工作台、待办、通知、统计未做 |
+| 9 | 前端：按第 3 章页面实现并联调 | 大部分完成 | 已有登录、改密、订单、客户、设计公司、用户页面；工作台、待办、统计、系统管理、客户详情未做 |
+| 10 | 部署：前端打包由后端托管、启动脚本、备份脚本、多机访问验证 | 部分 | 前端已由后端托管；启动脚本、备份脚本未做 |
+| 11 | 验收：用真实订单走一遍，修复问题 | 未开始 | |
 
-步骤 9 与 4–8 并行。状态机在步骤 6 之前先写单元测试。
+第一期剩余工作：
+
+1. 订单编辑、客户编辑与详情、设计公司编辑、用户角色分配界面（接口已就绪）。
+2. 文件打包下载、交付清单、回收站恢复。
+3. 工作台与待办、站内通知、统计、操作日志查询。
+4. 启动脚本与自动备份。
+5. 用真实订单验收。
 
 ---
 

@@ -1,5 +1,6 @@
 import dayjs from 'dayjs';
 import type {
+  ChangeType,
   FileCategory,
   FindingStatus,
   OrderStatus,
@@ -103,6 +104,14 @@ export const ACTION_LABEL: Record<string, string> = {
   reject: '审核退回',
   confirm: '客户确认',
   customer_reject: '客户退回',
+  reopen: '变更重开',
+  change: '交期变更',
+};
+
+export const CHANGE_TYPE_LABEL: Record<ChangeType, string> = {
+  schematic: '原理图变更',
+  requirement: '需求变更',
+  other: '其他',
 };
 
 export const ROLE_LABEL: Record<string, string> = {

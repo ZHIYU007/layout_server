@@ -22,6 +22,8 @@ import {
   contacts,
   customers,
   ORDER_STATUSES,
+  orderChanges,
+  orderChangeStages,
   orderStages,
   orders,
   roles,
@@ -66,10 +68,14 @@ export const orderCreateSchema = z.object({
   ...commercialFields,
   routingNeedsCustomerConfirm: z.boolean().optional(),
   remark: z.string().nullish(),
+  /** 改版订单关联的原订单；创建后不能改 */
+  relatedOrderId: z.coerce.number().int().positive().nullish(),
 });
 
-/** 订单创建后不能换客户 */
-export const orderUpdateSchema = orderCreateSchema.omit({ customerId: true }).partial();
+/** 订单创建后不能换客户，也不能改关联订单 */
+export const orderUpdateSchema = orderCreateSchema
+  .omit({ customerId: true, relatedOrderId: true })
+  .partial();
 
 export const orderListSchema = listQuerySchema.extend({
   keyword: z.string().trim().optional(),
@@ -83,6 +89,8 @@ export const orderListSchema = listQuerySchema.extend({
   promisedTo: dateStr.optional(),
   overdue: boolQuery.optional(),
   mine: boolQuery.optional(),
+  /** 只看有变更还没完成返工的订单 */
+  changed: boolQuery.optional(),
   sort: z.enum(['created_desc', 'promised_asc', 'promised_desc']).default('created_desc'),
 });
 
@@ -221,6 +229,14 @@ export function loadOrder(db: DbExecutor, user: AuthUser, orderId: number) {
   return order;
 }
 
+/** 有变更还没完成返工：变更影响到的环节里还有没再次完成的 */
+const OPEN_CHANGE_SQL = sql`exists (
+  select 1 from order_change_stages ocs
+  join order_stages os on os.id = ocs.order_stage_id
+  join order_changes oc on oc.id = ocs.change_id
+  where oc.order_id = ${orders.id} and os.status <> 'completed'
+)`;
+
 export function listOrders(db: DbExecutor, user: AuthUser, query: OrderListQuery) {
   const today = todayStr();
   const scope = dataScope(db, user);
@@ -248,6 +264,7 @@ export function listOrders(db: DbExecutor, user: AuthUser, query: OrderListQuery
       ),
     );
   }
+  if (query.changed) conditions.push(OPEN_CHANGE_SQL);
   if (query.keyword) {
     const kw = `%${query.keyword}%`;
     conditions.push(
@@ -302,6 +319,12 @@ export function listOrders(db: DbExecutor, user: AuthUser, query: OrderListQuery
       pmOwnerName: pmUser.realName,
       designerName: designerUser.realName,
       designerCompany: designerUser.designerCompany,
+      openChangeCount: sql<number>`(
+        select count(distinct ocs.change_id) from order_change_stages ocs
+        join order_stages os on os.id = ocs.order_stage_id
+        join order_changes oc on oc.id = ocs.change_id
+        where oc.order_id = ${orders.id} and os.status <> 'completed'
+      )`,
       createdAt: orders.createdAt,
     })
     .from(orders)
@@ -405,6 +428,66 @@ export function getOrderDetail(db: DbExecutor, user: AuthUser, orderId: number) 
     .orderBy(asc(orderStages.seq))
     .all();
 
+  // 关联订单：本订单改版自哪张订单，以及哪些订单是本订单的改版
+  const relatedFields = {
+    id: orders.id,
+    orderNo: orders.orderNo,
+    boardName: orders.boardName,
+    salesOwnerId: orders.salesOwnerId,
+    reviewerId: orders.reviewerId,
+    designerId: orders.designerId,
+  };
+  const presentRelated = (related: {
+    id: number;
+    orderNo: string;
+    boardName: string;
+    salesOwnerId: number;
+    reviewerId: number | null;
+    designerId: number | null;
+  }) => {
+    let accessible = true;
+    try {
+      assertOrderAccess(db, user, related);
+    } catch {
+      accessible = false;
+    }
+    return {
+      id: related.id,
+      orderNo: related.orderNo,
+      boardName: related.boardName,
+      accessible,
+    };
+  };
+  const relatedOrder = order.relatedOrderId
+    ? (db
+        .select(relatedFields)
+        .from(orders)
+        .where(and(eq(orders.id, order.relatedOrderId), eq(orders.isDeleted, false)))
+        .get() ?? null)
+    : null;
+  const relatedFrom = db
+    .select(relatedFields)
+    .from(orders)
+    .where(and(eq(orders.relatedOrderId, order.id), eq(orders.isDeleted, false)))
+    .all();
+
+  // 还没完成返工的变更，以及其中没定新交期的数量
+  const changeRows = db
+    .select({
+      changeId: orderChangeStages.changeId,
+      newPromisedDate: orderChanges.newPromisedDate,
+      status: orderStages.status,
+    })
+    .from(orderChangeStages)
+    .innerJoin(orderChanges, eq(orderChangeStages.changeId, orderChanges.id))
+    .innerJoin(orderStages, eq(orderChangeStages.orderStageId, orderStages.id))
+    .where(eq(orderChanges.orderId, orderId))
+    .all();
+  const openChanges = new Map<number, string | null>();
+  for (const row of changeRows) {
+    if (row.status !== 'completed') openChanges.set(row.changeId, row.newPromisedDate);
+  }
+
   return {
     order: presentOrder(order, user, scope),
     warning: orderWarning(db, order),
@@ -415,6 +498,10 @@ export function getOrderDetail(db: DbExecutor, user: AuthUser, orderId: number) 
     reviewer: person(order.reviewerId),
     designer,
     stages,
+    relatedOrder: relatedOrder ? presentRelated(relatedOrder) : null,
+    relatedFrom: relatedFrom.map(presentRelated),
+    openChangeCount: openChanges.size,
+    openChangeWithoutNewDate: [...openChanges.values()].filter((date) => date === null).length,
   };
 }
 
@@ -428,6 +515,21 @@ export function createOrder(
   if (!customer) throw badRequest('客户不存在');
   assertCustomerAccess(db, actor, customer);
   if (input.contactId != null) assertContactOfCustomer(db, customer.id, input.contactId);
+
+  // 关联的原订单必须是同一客户的订单，登记人也要有权限看它
+  let relatedOrderId: number | null = null;
+  if (input.relatedOrderId != null) {
+    const related = db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.id, input.relatedOrderId), eq(orders.isDeleted, false)))
+      .get();
+    if (!related || related.customerId !== customer.id) {
+      throw badRequest('关联订单不存在或不属于该客户');
+    }
+    assertOrderAccess(db, actor, related);
+    relatedOrderId = related.id;
+  }
 
   if (
     (input.orderAmountCents != null || input.paymentStatus !== undefined) &&
@@ -475,6 +577,7 @@ export function createOrder(
         salesOwnerId: customer.salesOwnerId,
         routingNeedsCustomerConfirm: input.routingNeedsCustomerConfirm ?? false,
         remark: input.remark ?? null,
+        relatedOrderId,
         status: 'draft',
         createdBy: actor.id,
       })

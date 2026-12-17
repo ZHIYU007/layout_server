@@ -104,7 +104,10 @@ const newDraft = (visibility: FindingVisibility): FindingDraft => ({
 });
 
 const isUnbound = (file: FileItem) =>
-  file.submissionId === null && file.findingId === null && file.reviewId === null;
+  file.submissionId === null &&
+  file.findingId === null &&
+  file.reviewId === null &&
+  file.changeId === null;
 
 /** 取消编辑时，把已经上传但没用上的附件删掉 */
 async function discard(files: FileItem[]) {
@@ -114,7 +117,7 @@ async function discard(files: FileItem[]) {
 }
 
 /** 截图附件：图片显示缩略图，其他类型给下载链接 */
-function AttachmentList({ files }: { files: FileItem[] }) {
+export function AttachmentList({ files }: { files: FileItem[] }) {
   return (
     <Image.PreviewGroup>
       <Space wrap size={4}>

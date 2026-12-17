@@ -3,7 +3,7 @@ import { App, Button, Upload } from 'antd';
 import { useState } from 'react';
 import { fileApi } from '../api';
 import { errorMessage } from '../api/client';
-import type { FileCategory } from '../types';
+import type { FileCategory, FileItem } from '../types';
 
 interface Props {
   orderId: number;
@@ -16,6 +16,8 @@ interface Props {
   hint?: string;
   buttonText?: string;
   onUploaded: () => void;
+  /** 需要拿到上传结果时用，比如把附件编号随表单一起提交 */
+  onUploadedFiles?: (files: FileItem[]) => void;
 }
 
 /** 上传文件。每次请求只传一个文件，这样单个文件失败不影响其他文件 */
@@ -28,6 +30,7 @@ export default function FileUploader({
   hint,
   buttonText,
   onUploaded,
+  onUploadedFiles,
 }: Props) {
   const { message } = App.useApp();
   const [pending, setPending] = useState(0);
@@ -35,8 +38,9 @@ export default function FileUploader({
   const uploadOne = async (file: File) => {
     setPending((count) => count + 1);
     try {
-      await fileApi.upload(orderId, { category, stageSeq, files: [file] });
+      const result = await fileApi.upload(orderId, { category, stageSeq, files: [file] });
       message.success(`已上传「${file.name}」`);
+      onUploadedFiles?.(result.files);
       onUploaded();
     } catch (error) {
       message.error(errorMessage(error));

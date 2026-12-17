@@ -4,8 +4,10 @@ import {
   App,
   Button,
   Card,
+  Checkbox,
   DatePicker,
   Descriptions,
+  Empty,
   Form,
   Input,
   Modal,
@@ -19,7 +21,7 @@ import {
   Timeline,
 } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Dayjs } from 'dayjs';
+import dayjs, { type Dayjs } from 'dayjs';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { fileApi, orderApi, userApi } from '../api';
@@ -29,6 +31,8 @@ import FileTable from '../components/FileTable';
 import FileUploader from '../components/FileUploader';
 import {
   ACTION_LABEL,
+  CHANGE_TYPE_LABEL,
+  deadlineText,
   formatDateTime,
   formatMoney,
   ORDER_STATUS_COLOR,
@@ -36,8 +40,8 @@ import {
   STAGE_STATUS_LABEL,
   warningTag,
 } from '../format';
-import type { StageStatus } from '../types';
-import StagePanel from './order/StagePanel';
+import type { ChangeType, FileItem, RelatedOrder, StageStatus } from '../types';
+import StagePanel, { AttachmentList } from './order/StagePanel';
 
 interface AssignForm {
   designerId: number;
@@ -47,6 +51,29 @@ interface AssignForm {
   stageReviewers?: Record<string, number | undefined>;
   plannedDates?: Record<string, Dayjs>;
   routingNeedsCustomerConfirm?: boolean;
+}
+
+interface ChangeForm {
+  type: ChangeType;
+  description: string;
+  stageSeqs?: number[];
+  newPromisedDate?: Dayjs;
+}
+
+/** 变更可以重开的环节：已结束，或已过内部审核、正在等客户确认 */
+const REOPENABLE_STATUSES: StageStatus[] = ['completed', 'skipped', 'pending_confirm'];
+
+function RelatedLink({ order, prefix }: { order: RelatedOrder; prefix: string }) {
+  const navigate = useNavigate();
+  return order.accessible ? (
+    <a className="clickable" onClick={() => navigate(`/orders/${order.id}`)}>
+      {prefix} {order.orderNo}
+    </a>
+  ) : (
+    <span>
+      {prefix} {order.orderNo}
+    </span>
+  );
 }
 
 function stepStatus(status: StageStatus): 'wait' | 'process' | 'finish' | 'error' {
@@ -68,8 +95,11 @@ export default function OrderDetailPage() {
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
   const [assignOpen, setAssignOpen] = useState(false);
   const [reasonAction, setReasonAction] = useState<'suspend' | 'cancel' | null>(null);
+  const [changeOpen, setChangeOpen] = useState(false);
+  const [changeAttachments, setChangeAttachments] = useState<FileItem[]>([]);
   const [assignForm] = Form.useForm<AssignForm>();
   const [reasonForm] = Form.useForm<{ reason: string }>();
+  const [changeForm] = Form.useForm<ChangeForm>();
 
   const enabled = Number.isInteger(orderId) && orderId > 0;
   const detailQuery = useQuery({
@@ -92,6 +122,11 @@ export default function OrderDetailPage() {
     queryFn: () => fileApi.list(orderId),
     enabled: enabled && tab === 'files',
   });
+  const changesQuery = useQuery({
+    queryKey: ['order-changes', orderId],
+    queryFn: () => orderApi.changes(orderId),
+    enabled,
+  });
 
   const usersQuery = useQuery({
     queryKey: ['users'],
@@ -110,7 +145,7 @@ export default function OrderDetailPage() {
   }, [order, detail, selectedSeq]);
 
   const invalidate = () => {
-    for (const key of ['order', 'order-stages', 'order-timeline', 'order-files']) {
+    for (const key of ['order', 'order-stages', 'order-timeline', 'order-files', 'order-changes']) {
       void queryClient.invalidateQueries({ queryKey: [key, orderId] });
     }
     void queryClient.invalidateQueries({ queryKey: ['orders'] });
@@ -177,6 +212,52 @@ export default function OrderDetailPage() {
     });
   };
 
+  const changeMutation = useMutation({
+    mutationFn: (values: ChangeForm) =>
+      orderApi.createChange(orderId, {
+        type: values.type,
+        description: values.description,
+        stageSeqs: values.stageSeqs ?? [],
+        newPromisedDate: values.newPromisedDate
+          ? values.newPromisedDate.format('YYYY-MM-DD')
+          : null,
+        attachmentFileIds: changeAttachments.map((file) => file.id),
+      }),
+    onSuccess: (result) => {
+      invalidate();
+      setChangeOpen(false);
+      changeForm.resetFields();
+      setChangeAttachments([]);
+      message.success('变更已登记');
+      for (const warning of result.warnings) {
+        message.warning({ content: warning, duration: 6 });
+      }
+    },
+    onError: (error) => message.error(errorMessage(error)),
+  });
+
+  const openChange = () => {
+    changeForm.resetFields();
+    setChangeAttachments([]);
+    setChangeOpen(true);
+  };
+
+  /** 取消登记时，把已经上传但没用上的附件删掉 */
+  const cancelChange = () => {
+    for (const file of changeAttachments) {
+      if (file.changeId === null) void fileApi.remove(file.id).catch(() => undefined);
+    }
+    setChangeAttachments([]);
+    setChangeOpen(false);
+  };
+
+  const submitChange = () => {
+    changeForm
+      .validateFields()
+      .then((values) => changeMutation.mutate(values))
+      .catch(() => undefined);
+  };
+
   if (detailQuery.isLoading) {
     return <Spin size="large" style={{ display: 'block', margin: '80px auto' }} />;
   }
@@ -213,7 +294,19 @@ export default function OrderDetailPage() {
   const selectedStageNo = stageNoOf(selectedSeq);
 
   const allFiles = filesQuery.data?.items ?? [];
+  const changes = changesQuery.data?.items ?? [];
   const isAdmin = user?.roles.includes('admin') ?? false;
+  const canChange =
+    isAdmin && (order.status === 'in_progress' || order.status === 'pending_accept');
+  // 变更还没完成返工时的延期提醒
+  const deadline = deadlineText(order.promisedDate);
+  const datePart = order.promisedDate
+    ? `当前交期 ${order.promisedDate}${deadline ? `（${deadline}）` : ''}`
+    : '当前没有填写交期';
+  const changeBanner =
+    detail.openChangeWithoutNewDate > 0
+      ? `此订单有 ${detail.openChangeCount} 项变更未完成返工，其中 ${detail.openChangeWithoutNewDate} 项没有定新交期。${datePart}`
+      : `此订单有 ${detail.openChangeCount} 项变更未完成返工。${datePart}`;
   const fileTableProps = {
     showCategory: true,
     canDelete: has('file:delete'),
@@ -325,6 +418,9 @@ export default function OrderDetailPage() {
           message={`订单已取消：${order.cancelReason}`}
         />
       )}
+      {detail.openChangeCount > 0 && (
+        <Alert type="warning" showIcon style={{ marginBottom: 16 }} message={changeBanner} />
+      )}
 
       <Descriptions size="small" column={{ xs: 1, sm: 2, md: 3, lg: 4 }} bordered>
         {/* 审核人和设计师看不到客户信息，设计师也看不到销售 */}
@@ -377,6 +473,16 @@ export default function OrderDetailPage() {
         {order.remark && (
           <Descriptions.Item label="备注" span={4}>
             {order.remark}
+          </Descriptions.Item>
+        )}
+        {(detail.relatedOrder || detail.relatedFrom.length > 0) && (
+          <Descriptions.Item label="关联订单">
+            <Space wrap>
+              {detail.relatedOrder && <RelatedLink order={detail.relatedOrder} prefix="改版自" />}
+              {detail.relatedFrom.map((related) => (
+                <RelatedLink key={related.id} order={related} prefix="改版" />
+              ))}
+            </Space>
           </Descriptions.Item>
         )}
       </Descriptions>
@@ -499,6 +605,57 @@ export default function OrderDetailPage() {
               />
             ),
           },
+          {
+            key: 'changes',
+            label: `变更${detail.openChangeCount > 0 ? `（${detail.openChangeCount}）` : ''}`,
+            children: (
+              <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                {canChange && <Button onClick={openChange}>登记变更</Button>}
+                {changes.length === 0 ? (
+                  <Empty description="暂无变更" />
+                ) : (
+                  changes.map((change) => (
+                    <Card
+                      key={change.id}
+                      size="small"
+                      title={
+                        <Space wrap>
+                          <span>变更 #{change.seq}</span>
+                          <Tag>{CHANGE_TYPE_LABEL[change.type]}</Tag>
+                          <Tag color={change.open ? 'orange' : 'success'}>
+                            {change.open ? '返工未完成' : '已完成'}
+                          </Tag>
+                        </Space>
+                      }
+                      extra={`${change.createdByName ?? '—'} · ${formatDateTime(change.createdAt)}`}
+                    >
+                      <div style={{ whiteSpace: 'pre-wrap' }}>{change.description}</div>
+                      <div style={{ marginTop: 8 }}>
+                        影响环节：
+                        {change.stages.length > 0
+                          ? change.stages
+                              .map(
+                                (stage) =>
+                                  `${stageNoOf(stage.seq)}. ${stage.name}（${STAGE_STATUS_LABEL[stage.status]}）`,
+                              )
+                              .join('、')
+                          : '不重开环节'}
+                      </div>
+                      <div>
+                        交期：{change.previousPromisedDate ?? '未填'} →{' '}
+                        {change.newPromisedDate ?? '未更新'}
+                      </div>
+                      {change.attachments.length > 0 && (
+                        <div style={{ marginTop: 8 }}>
+                          <AttachmentList files={change.attachments} />
+                        </div>
+                      )}
+                    </Card>
+                  ))
+                )}
+              </Space>
+            ),
+          },
         ]}
       />
 
@@ -594,6 +751,78 @@ export default function OrderDetailPage() {
         <Form form={reasonForm} layout="vertical">
           <Form.Item name="reason" label="原因" rules={[{ required: true, message: '请填写原因' }]}>
             <Input.TextArea rows={3} />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        title="登记变更"
+        open={changeOpen}
+        onCancel={cancelChange}
+        onOk={submitChange}
+        confirmLoading={changeMutation.isPending}
+        okText="确认登记"
+        width={640}
+      >
+        <Form form={changeForm} layout="vertical">
+          <Form.Item
+            name="type"
+            label="变更类型"
+            rules={[{ required: true, message: '请选择变更类型' }]}
+          >
+            <Select
+              placeholder="选择类型"
+              options={[
+                { value: 'schematic', label: '原理图变更' },
+                { value: 'requirement', label: '需求变更' },
+                { value: 'other', label: '其他' },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item
+            name="description"
+            label="变更说明"
+            rules={[{ required: true, message: '请填写变更说明' }]}
+            extra="设计师看得到这段说明，不要写客户信息"
+          >
+            <Input.TextArea rows={4} placeholder="如：原理图升版 B，U3 换成 QFN-48" />
+          </Form.Item>
+          <Form.Item label="附件（选填）" extra="新的原理图、新的要求文件">
+            <FileUploader
+              compact
+              orderId={orderId}
+              category="attachment"
+              buttonText="上传附件"
+              onUploaded={() => void queryClient.invalidateQueries({ queryKey: ['order-files', orderId] })}
+              onUploadedFiles={(files) => setChangeAttachments((list) => [...list, ...files])}
+            />
+            {changeAttachments.length > 0 && (
+              <ul style={{ listStyle: 'none', padding: 0, margin: '8px 0 0' }}>
+                {changeAttachments.map((file) => (
+                  <li key={file.id}>{file.originalName}</li>
+                ))}
+              </ul>
+            )}
+          </Form.Item>
+          <Form.Item
+            name="stageSeqs"
+            label="需要重开的环节"
+            extra="只能选已完成、已跳过、待客户确认的环节。重开后回到整改中，并自动挂一条对设计师可见的意见"
+          >
+            <Checkbox.Group
+              options={detail.stages.map((stage, index) => ({
+                value: stage.seq,
+                label: `${index + 1}. ${stage.name}（${STAGE_STATUS_LABEL[stage.status]}）`,
+                disabled: !REOPENABLE_STATUSES.includes(stage.status),
+              }))}
+            />
+          </Form.Item>
+          <Form.Item
+            name="newPromisedDate"
+            label="新交期（选填）"
+            extra="不填表示沿用原交期；填了会写回订单"
+          >
+            <DatePicker disabledDate={(date) => date.isBefore(dayjs().startOf('day'))} />
           </Form.Item>
         </Form>
       </Modal>

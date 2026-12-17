@@ -44,6 +44,7 @@ export default function FileTable({
     file.submissionId === null &&
     file.findingId === null &&
     file.reviewId === null &&
+    file.changeId === null &&
     (isAdmin || file.uploadedBy === currentUserId);
 
   const columns: ColumnsType<FileItem> = [

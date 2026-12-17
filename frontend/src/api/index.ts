@@ -5,6 +5,7 @@ import type {
   FileItem,
   Finding,
   FindingVisibility,
+  OrderChange,
   OrderDetail,
   OrderListItem,
   Paged,
@@ -38,8 +39,11 @@ export interface OrderListQuery extends Record<string, QueryValue> {
   keyword?: string;
   status?: string;
   stage?: number;
+  customerId?: number;
   overdue?: string;
   mine?: string;
+  /** 只看有变更还没完成返工的订单 */
+  changed?: string;
   page?: number;
   pageSize?: number;
 }
@@ -69,6 +73,12 @@ export const orderApi = {
     request<OrderDetail>(`/orders/${id}/cancel`, { method: 'POST', body: { reason } }),
   timeline: (id: number) => request<{ items: TimelineItem[] }>(`/orders/${id}/timeline`),
   stages: (id: number) => request<{ items: StageDetail[] }>(`/orders/${id}/stages`),
+  changes: (id: number) => request<{ items: OrderChange[] }>(`/orders/${id}/changes`),
+  createChange: (id: number, body: object) =>
+    request<OrderDetail & { warnings: string[] }>(`/orders/${id}/changes`, {
+      method: 'POST',
+      body,
+    }),
 
   startStage: (orderId: number, seq: number) =>
     request<OrderDetail>(`/orders/${orderId}/stages/${seq}/start`, { method: 'POST' }),
@@ -108,6 +118,12 @@ export const fileApi = {
     return upload<{ files: FileItem[] }>(`/orders/${orderId}/files`, form);
   },
   remove: (fileId: number) => request<{ ok: boolean }>(`/files/${fileId}`, { method: 'DELETE' }),
+  /** 把关联订单（原订单）的一份最新文件复制到本订单，作为订单资料 */
+  copy: (orderId: number, sourceOrderId: number, fileId: number) =>
+    request<{ file: FileItem }>(`/orders/${orderId}/files/copy`, {
+      method: 'POST',
+      body: { sourceOrderId, fileId },
+    }),
   /** 下载或预览地址。浏览器直接打开，登录 Cookie 自动携带 */
   url: (fileId: number, mode: 'download' | 'preview') => `/api/files/${fileId}/${mode}`,
 };

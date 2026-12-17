@@ -1,7 +1,7 @@
 import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { users } from './iam.js';
 import { orders } from './order.js';
-import { orderStages, reviewFindings, stageSubmissions } from './workflow.js';
+import { orderChanges, orderStages, reviewFindings, stageSubmissions } from './workflow.js';
 
 export const FILE_CATEGORIES = ['input', 'deliverable', 'evidence', 'attachment', 'other'] as const;
 
@@ -25,6 +25,8 @@ export const files = sqliteTable(
     findingId: integer('finding_id').references(() => reviewFindings.id, { onDelete: 'set null' }),
     // 与 reviews 表互相引用，这里不加外键
     reviewId: integer('review_id'),
+    /** 变更单的附件（新原理图、新要求文件） */
+    changeId: integer('change_id').references(() => orderChanges.id, { onDelete: 'set null' }),
     category: text('category', { enum: FILE_CATEGORIES }).notNull(),
     originalName: text('original_name', { length: 255 }).notNull(),
     relativePath: text('relative_path', { length: 500 }),

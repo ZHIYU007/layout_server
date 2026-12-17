@@ -40,6 +40,14 @@ describe('审核点状态机', () => {
     );
   });
 
+  it('变更可以把已结束的环节重开为整改中', () => {
+    expect(nextStageStatus('completed', 'reopen', ctx())).toBe('rework');
+    expect(nextStageStatus('skipped', 'reopen', ctx())).toBe('rework');
+    expect(nextStageStatus('pending_confirm', 'reopen', ctx())).toBe('rework');
+    expect(() => nextStageStatus('in_progress', 'reopen', ctx())).toThrow();
+    expect(() => nextStageStatus('not_started', 'reopen', ctx())).toThrow();
+  });
+
   it('退回必须带审核意见', () => {
     expect(() => nextStageStatus('pending_review', 'reject', ctx({ hasFindings: false }))).toThrow(
       '退回时必须至少提一条审核意见',

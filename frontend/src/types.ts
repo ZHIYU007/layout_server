@@ -72,6 +72,8 @@ export interface OrderListItem {
   pmOwnerName: string | null;
   designerName: string | null;
   designerCompany: string | null;
+  /** 还没完成返工的变更数 */
+  openChangeCount: number;
   createdAt: string;
   warning: OrderWarning;
 }
@@ -132,6 +134,38 @@ export interface StageSummary {
   checklist: string[];
 }
 
+export type ChangeType = 'schematic' | 'requirement' | 'other';
+
+export interface OrderChangeStage {
+  id: number;
+  seq: number;
+  name: string;
+  status: StageStatus;
+}
+
+export interface OrderChange {
+  id: number;
+  seq: number;
+  type: ChangeType;
+  description: string;
+  previousPromisedDate: string | null;
+  newPromisedDate: string | null;
+  createdByName: string | null;
+  createdAt: string;
+  stages: OrderChangeStage[];
+  attachments: FileItem[];
+  /** 受影响的环节还没全部再次完成 */
+  open: boolean;
+}
+
+export interface RelatedOrder {
+  id: number;
+  orderNo: string;
+  boardName: string;
+  /** 当前用户能不能打开这张订单 */
+  accessible: boolean;
+}
+
 export interface OrderDetail {
   order: Order;
   warning: OrderWarning;
@@ -142,6 +176,13 @@ export interface OrderDetail {
   reviewer: Person | null;
   designer: Designer | null;
   stages: StageSummary[];
+  /** 本订单改版自哪张订单 */
+  relatedOrder: RelatedOrder | null;
+  /** 哪些订单是本订单的改版 */
+  relatedFrom: RelatedOrder[];
+  /** 还没完成返工的变更数，以及其中没定新交期的数量 */
+  openChangeCount: number;
+  openChangeWithoutNewDate: number;
 }
 
 export interface Submission {
@@ -178,6 +219,7 @@ export interface FileItem {
   submissionId: number | null;
   findingId: number | null;
   reviewId: number | null;
+  changeId: number | null;
   category: FileCategory;
   originalName: string;
   fileExt: string | null;

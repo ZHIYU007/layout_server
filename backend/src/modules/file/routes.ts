@@ -6,6 +6,7 @@ import { badRequest, notFound } from '../../core/errors.js';
 import { requirePerm } from '../../core/rbac.js';
 import type { FileRow } from './service.js';
 import {
+  copyFileFromOrder,
   deleteFile,
   listOrderFiles,
   loadFile,
@@ -17,6 +18,11 @@ import {
 } from './service.js';
 
 const idParamSchema = z.object({ id: z.coerce.number().int().positive() });
+
+const copySchema = z.object({
+  sourceOrderId: z.coerce.number().int().positive(),
+  fileId: z.coerce.number().int().positive(),
+});
 
 function meta(request: FastifyRequest) {
   return { ip: request.ip, userAgent: request.headers['user-agent'] ?? null };
@@ -78,6 +84,27 @@ export async function fileRoutes(app: FastifyInstance): Promise<void> {
           received.map((file) => rm(file.tempPath, { force: true }).catch(() => undefined)),
         );
       }
+    },
+  );
+
+  app.post(
+    '/orders/:id/files/copy',
+    { preHandler: [app.authenticate, requirePerm('file:upload')] },
+    async (request, reply) => {
+      const { id } = idParamSchema.parse(request.params);
+      const { sourceOrderId, fileId } = copySchema.parse(request.body);
+      const file = await copyFileFromOrder(
+        app.db,
+        app.storage,
+        app.tempDir,
+        currentUser(request),
+        id,
+        sourceOrderId,
+        fileId,
+        meta(request),
+      );
+      reply.status(201);
+      return { file };
     },
   );
 

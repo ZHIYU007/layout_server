@@ -90,7 +90,12 @@ export default function CommentInput({
     latest.current = next;
     onFilesChange(next);
     // 还没关联到任何记录的附件可以直接删掉
-    if (file.submissionId === null && file.findingId === null && file.reviewId === null) {
+    if (
+      file.submissionId === null &&
+      file.findingId === null &&
+      file.reviewId === null &&
+      file.changeId === null
+    ) {
       try {
         await fileApi.remove(file.id);
       } catch {

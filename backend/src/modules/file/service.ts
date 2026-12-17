@@ -91,6 +91,7 @@ function fileColumns() {
     submissionId: files.submissionId,
     findingId: files.findingId,
     reviewId: files.reviewId,
+    changeId: files.changeId,
     category: files.category,
     originalName: files.originalName,
     fileExt: files.fileExt,
@@ -114,6 +115,7 @@ export interface FileDto {
   submissionId: number | null;
   findingId: number | null;
   reviewId: number | null;
+  changeId: number | null;
   category: FileCategory;
   originalName: string;
   fileExt: string | null;
@@ -210,6 +212,17 @@ export function listStageFiles(db: DbExecutor, stageId: number): FileDto[] {
       ),
     ),
   );
+}
+
+/** 变更单的附件：新的原理图、新的要求文件 */
+export function listChangeFiles(db: DbExecutor, user: AuthUser, changeId: number): FileDto[] {
+  const items = queryFiles(db, and(eq(files.changeId, changeId), eq(files.isDeleted, false)));
+  const scope = dataScope(db, user);
+  return scope === 'designer'
+    ? designerVisibleFiles(db, items)
+    : scope === 'reviewer'
+      ? reviewerVisibleFiles(items)
+      : items;
 }
 
 /** 读取文件前先取元数据并校验订单访问权限 */
@@ -454,8 +467,13 @@ export async function uploadFiles(
 /** 只能删除自己上传的、还没随提交或审核记录归档的文件。删除是软删除，文件进回收站 */
 export function deleteFile(db: Db, actor: AuthUser, fileId: number, meta: RequestMeta): void {
   const { file } = loadFile(db, actor, fileId);
-  if (file.submissionId !== null || file.findingId !== null || file.reviewId !== null) {
-    throw badRequest('文件已随提交或审核记录归档，不能删除');
+  if (
+    file.submissionId !== null ||
+    file.findingId !== null ||
+    file.reviewId !== null ||
+    file.changeId !== null
+  ) {
+    throw badRequest('文件已随提交、审核记录或变更单归档，不能删除');
   }
   if (file.uploadedBy !== actor.id && !hasRole(actor, 'admin')) {
     throw forbidden('只能删除自己上传的文件');
@@ -557,7 +575,9 @@ export function bindAttachments(
   if (rows.length !== unique.length) throw badRequest('附件不存在');
   for (const row of rows) {
     if (row.category !== 'attachment') throw badRequest('附件类别不正确');
-    if (row.findingId !== null || row.reviewId !== null) throw badRequest('附件已关联到其他记录');
+    if (row.findingId !== null || row.reviewId !== null || row.changeId !== null) {
+      throw badRequest('附件已关联到其他记录');
+    }
   }
 
   tx.update(files).set({ findingId, reviewId }).where(inArray(files.id, unique)).run();
@@ -581,10 +601,155 @@ export function bindReviewAttachments(
   if (rows.length !== unique.length) throw badRequest('附件不存在');
   for (const row of rows) {
     if (row.category !== 'attachment') throw badRequest('附件类别不正确');
-    if (row.findingId !== null || row.reviewId !== null) throw badRequest('附件已关联到其他记录');
+    if (row.findingId !== null || row.reviewId !== null || row.changeId !== null) {
+      throw badRequest('附件已关联到其他记录');
+    }
   }
 
   tx.update(files).set({ reviewId }).where(inArray(files.id, unique)).run();
+}
+
+/** 把事先上传的附件绑定到变更单上（新原理图、新要求文件） */
+export function bindChangeAttachments(
+  tx: DbExecutor,
+  orderId: number,
+  fileIds: number[],
+  changeId: number,
+): void {
+  const unique = [...new Set(fileIds)];
+  if (unique.length === 0) return;
+
+  const rows = tx
+    .select()
+    .from(files)
+    .where(and(eq(files.orderId, orderId), inArray(files.id, unique), eq(files.isDeleted, false)))
+    .all();
+  if (rows.length !== unique.length) throw badRequest('附件不存在');
+  for (const row of rows) {
+    if (row.category !== 'attachment') throw badRequest('附件类别不正确');
+    if (row.findingId !== null || row.reviewId !== null || row.changeId !== null) {
+      throw badRequest('附件已关联到其他记录');
+    }
+  }
+
+  tx.update(files).set({ changeId }).where(inArray(files.id, unique)).run();
+}
+
+/**
+ * 把关联订单（原订单）的一份最新文件复制到本订单，作为订单资料。
+ * 物理文件在本订单的目录下重新落一份，不与原订单共用；复制过的文件重复调用时直接返回。
+ */
+export async function copyFileFromOrder(
+  db: Db,
+  storage: FileStorage,
+  tempDir: string,
+  actor: AuthUser,
+  orderId: number,
+  sourceOrderId: number,
+  fileId: number,
+  meta: RequestMeta,
+): Promise<FileDto> {
+  const order = loadOrder(db, actor, orderId);
+  const source = loadOrder(db, actor, sourceOrderId);
+  if (source.customerId !== order.customerId) throw badRequest('只能复制同一客户订单的文件');
+  if (dataScope(db, actor) === 'designer') throw forbidden('设计师不能复制订单资料');
+
+  const file = db
+    .select()
+    .from(files)
+    .where(and(eq(files.id, fileId), eq(files.orderId, sourceOrderId), eq(files.isDeleted, false)))
+    .get();
+  if (!file) throw notFound('文件不存在');
+  if (file.category !== 'input' && file.category !== 'deliverable') {
+    throw badRequest('只能复制输入资料和交付物');
+  }
+  if (!file.isLatest) throw badRequest('只能复制最新版本');
+
+  const existing = db
+    .select({ id: files.id })
+    .from(files)
+    .where(and(eq(files.orderId, orderId), eq(files.sha256, file.sha256), eq(files.isDeleted, false)))
+    .get();
+  if (existing) return queryFiles(db, eq(files.id, existing.id))[0]!;
+
+  await mkdir(tempDir, { recursive: true });
+  const tempPath = path.join(tempDir, `${randomUUID()}.part`);
+  const hash = createHash('sha256');
+  let size = 0;
+
+  try {
+    const input = storage.createReadStream(file.storageKey);
+    const output = createWriteStream(tempPath);
+    for await (const chunk of input) {
+      const buffer = chunk as Buffer;
+      hash.update(buffer);
+      size += buffer.length;
+      if (!output.write(buffer)) await once(output, 'drain');
+    }
+    output.end();
+    await finished(output);
+    if (hash.digest('hex') !== file.sha256) {
+      throw new AppError(500, 'INTERNAL_ERROR', '文件校验失败，请重新复制');
+    }
+
+    const version = maxVersion(db, orderId, null, 'input', file.originalName) + 1;
+    const key = `orders/${order.orderNo}/order/v${version}/${randomUUID()}_${file.originalName}`;
+    await storage.commit(tempPath, key);
+
+    const id = db.transaction((tx) => {
+      tx.update(files)
+        .set({ isLatest: false })
+        .where(
+          and(
+            eq(files.orderId, orderId),
+            isNull(files.orderStageId),
+            eq(files.category, 'input'),
+            eq(files.originalName, file.originalName),
+          ),
+        )
+        .run();
+      const row = tx
+        .insert(files)
+        .values({
+          orderId,
+          orderStageId: null,
+          category: 'input',
+          originalName: file.originalName,
+          relativePath: key,
+          fileExt: file.fileExt,
+          fileSize: size,
+          sha256: file.sha256,
+          storageKey: key,
+          version,
+          isLatest: true,
+          uploadedBy: actor.id,
+          uploadedAt: new Date(),
+        })
+        .returning({ id: files.id })
+        .get();
+      writeAudit(tx, {
+        actorId: actor.id,
+        actorName: actor.realName,
+        action: 'file.copy',
+        entityType: 'file',
+        entityId: row.id,
+        after: {
+          orderId,
+          sourceOrderId,
+          sourceFileId: file.id,
+          originalName: file.originalName,
+          version,
+        },
+        ...meta,
+      });
+      return row.id;
+    });
+
+    return queryFiles(db, eq(files.id, id))[0]!;
+  } catch (error) {
+    await rm(tempPath, { force: true });
+    throw error;
+  }
 }
 
 /** 客户确认凭证：必须是本订单的凭证类文件，且还没被其他确认记录使用 */

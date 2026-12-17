@@ -1,4 +1,4 @@
-import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, sqliteTable, text, type AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
 import { contacts, customers } from './customer.js';
 import { timestamps } from './_helpers.js';
 import { users } from './iam.js';
@@ -53,6 +53,8 @@ export const orders = sqliteTable(
     reviewerId: integer('reviewer_id').references(() => users.id),
     /** 整单一个设计师 */
     designerId: integer('designer_id').references(() => users.id),
+    /** 改版订单关联的原订单 */
+    relatedOrderId: integer('related_order_id').references((): AnySQLiteColumn => orders.id),
 
     // 状态
     status: text('status', { enum: ORDER_STATUSES }).notNull().default('draft'),

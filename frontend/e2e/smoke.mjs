@@ -129,11 +129,23 @@ export async function runSmoke(options = {}) {
   const selectStage = async (seq) => {
     await page.locator('.ant-steps-item-title').filter({ hasText: `${seq}. ` }).first().click();
   };
+  /**
+   * 环节提交区的交付物上传框。文件页签打开过后页面上有多个文件输入框，
+   * 所以按提交卡片的标题（"提交审核"或"重新提交"）限定范围
+   */
+  const deliverableInput = (cardTitle) =>
+    page
+      .locator('.ant-card')
+      .filter({ has: page.locator('.ant-card-head-title', { hasText: cardTitle }) })
+      .locator('input[type="file"]')
+      .first();
   const expectMissing = async (locator, message) => {
     if ((await locator.count()) > 0) throw new Error(message);
   };
 
   const steps = [];
+  /** 第一张订单的订单号，新建改版订单时要关联它 */
+  let orderNo = '';
   const step = async (name, fn) => {
     try {
       await fn();
@@ -208,6 +220,7 @@ export async function runSmoke(options = {}) {
       await visible('需求说明.pdf');
       await clickButton('保存并提交');
       await page.waitForURL(/\/orders\/\d+$/);
+      orderNo = (await page.locator('h2.page-title').innerText()).split(' · ')[0].trim();
       await visible('待派单');
       await shot('05-order-detail');
     });
@@ -384,6 +397,132 @@ export async function runSmoke(options = {}) {
       await page.getByRole('tab', { name: '时间轴' }).click();
       await visible('创建订单');
       await shot('21-timeline');
+    });
+
+    await step('登记变更：环节 1 回到整改中，出现延期提醒', async () => {
+      await page.getByRole('tab', { name: /变更/ }).click();
+      await clickButton('登记变更');
+      await chooseOption('type', '原理图变更');
+      await page.locator('#description').fill('原理图升版 B，U3 换成 QFN-48');
+      await page
+        .locator('.ant-modal:visible .ant-checkbox-wrapper')
+        .filter({ hasText: '1. Layout 前数据确认' })
+        .click();
+      await page.locator('#newPromisedDate').click();
+      await page.keyboard.type('2027-01-15');
+      await page.keyboard.press('Enter');
+      await shot('22-change-modal');
+      await clickModalButton('确认登记');
+      // 订单顶部出现延期提醒
+      await visible('项变更未完成返工');
+      await visible('2027-01-15');
+      await page.getByRole('tab', { name: '进度与审核' }).click();
+      await selectStage(1);
+      await tag('整改中').first().waitFor({ state: 'visible' });
+      await visible('按变更 #1 调整');
+      await shot('23-change-reopened');
+    });
+
+    await step('变更返工完成：整改、重新提交、审核通过，提醒消失', async () => {
+      await page.getByText('填写整改', { exact: true }).first().click();
+      await page.locator('.ant-modal-content #resolutionNote').fill('已按新原理图调整');
+      await clickModalButton('保存');
+      await visible('已整改');
+      // 文件页签已经打开过，页面上有多个文件输入框，这里只认环节提交区的上传框
+      await deliverableInput('重新提交').setInputFiles({
+        name: '输入核对表.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        buffer: Buffer.from('xlsx e2e rev B'),
+      });
+      await visible('v2');
+      await clickButton('重新提交');
+      await tag('待审核').first().waitFor({ state: 'visible' });
+      // 通过前所有意见都要关闭
+      await page.getByText('关闭', { exact: true }).first().click();
+      await visible('已关闭');
+      await clickButton('通过');
+      await tag('已完成').first().waitFor({ state: 'visible' });
+      // 变更完成，提醒消失
+      await page.getByText('项变更未完成返工').first().waitFor({ state: 'hidden' });
+      await shot('24-change-done');
+    });
+
+    await step('设计师完成环节 3（布线完成确认）', async () => {
+      await logout();
+      await login('designer01', DESIGNER_NEW_PASSWORD);
+      await page.waitForURL('**/orders');
+      await openOrder();
+      await selectStage(3);
+      await clickButton('开始');
+      await visible('提交审核');
+      await deliverableInput('提交审核').setInputFiles({
+        name: '布线图.pdf',
+        mimeType: 'application/pdf',
+        buffer: Buffer.from('%PDF-1.4 routing'),
+      });
+      await visible('布线图.pdf');
+      await clickButton('提交审核');
+      await tag('待审核').first().waitFor({ state: 'visible' });
+      await shot('25-routing-submitted');
+    });
+
+    await step('管理员审核环节 3，完成环节 4，订单完成', async () => {
+      await logout();
+      await login('admin', NEW_PASSWORD);
+      await page.waitForURL('**/orders');
+      await openOrder();
+      await selectStage(3);
+      await clickButton('通过');
+      // 订单没勾"布线需客户确认"，审核通过即完成
+      await tag('已完成').first().waitFor({ state: 'visible' });
+
+      await selectStage(4);
+      await clickButton('开始');
+      await visible('提交审核');
+      await deliverableInput('提交审核').setInputFiles({
+        name: '交付包.zip',
+        mimeType: 'application/zip',
+        buffer: Buffer.from('PK e2e delivery'),
+      });
+      await visible('交付包.zip');
+      await clickButton('提交审核');
+      await tag('待审核').first().waitFor({ state: 'visible' });
+      await clickButton('通过');
+      await tag('待客户确认').first().waitFor({ state: 'visible' });
+      await clickButton('代录客户确认');
+      await page.getByPlaceholder('如：张工').fill('张工');
+      await pasteImage('#confirm_comment', { text: '邮件确认 2', color: '#722ed1' });
+      await pastedShot('#confirm_comment').waitFor({ state: 'visible' });
+      await clickModalButton('保存');
+      await tag('已完成').first().waitFor({ state: 'visible' });
+      await shot('26-order-completed');
+    });
+
+    await step('新建改版订单：关联原订单，带出基本信息并复制文件', async () => {
+      await page.getByRole('menuitem', { name: '订单' }).click();
+      await page.waitForURL('**/orders');
+      await clickButton('新建订单');
+      await page.waitForURL('**/orders/new');
+      await chooseOption('customerId', '某某科技');
+      await chooseOption('relatedOrderId', orderNo);
+      // 选中原订单后自动带出基本信息
+      await page.waitForFunction(
+        () => document.querySelector('#projectName')?.value === '电机驱动',
+        null,
+        { timeout: 10000 },
+      );
+      await page.locator('#promisedDate').click();
+      await page.keyboard.type('2027-02-28');
+      await page.keyboard.press('Enter');
+      await clickButton('保存草稿');
+      await page.waitForURL(/\/orders\/\d+$/);
+      await visible(`改版自 ${orderNo}`);
+      await page.getByRole('tab', { name: '文件' }).click();
+      // 原订单的最新文件已复制为新订单的输入资料
+      await visible('输入核对表.xlsx');
+      await visible('布局图.pdf');
+      await visible('布线图.pdf');
+      await shot('27-related-order');
     });
 
     await step('退出登录后回到登录页，受保护页面不能再访问', async () => {

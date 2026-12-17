@@ -36,6 +36,8 @@ interface OrderForm {
   designRequirements?: string;
   stackupRequirements?: string;
   remark?: string;
+  /** 改版订单关联的原订单 */
+  relatedOrderId?: number;
 }
 
 export default function OrderNewPage() {
@@ -64,6 +66,41 @@ export default function OrderNewPage() {
     queryFn: () => customerApi.list({ page: 1, pageSize: 200 }),
   });
 
+  // 关联原订单：同一客户已完成的订单
+  const customerId = Form.useWatch('customerId', form);
+  const relatedQuery = useQuery({
+    queryKey: ['orders', { customerId, forRelated: true }],
+    queryFn: () => orderApi.list({ customerId, page: 1, pageSize: 100 }),
+    enabled: customerId !== undefined,
+  });
+  const relatedOptions = (relatedQuery.data?.items ?? [])
+    .filter((order) => order.status === 'completed')
+    .map((order) => ({ value: order.id, label: `${order.orderNo} · ${order.boardName}` }));
+
+  /** 选中原订单后带出基本信息；交期、金额、备注不复制，新订单要重新定 */
+  const applyRelated = async (relatedId: number | undefined) => {
+    if (relatedId === undefined) return;
+    try {
+      const source = (await orderApi.get(relatedId)).order;
+      form.setFieldsValue({
+        projectName: source.projectName,
+        boardName: source.boardName,
+        layerCount: source.layerCount ?? undefined,
+        boardSize: source.boardSize ?? undefined,
+        componentCount: source.componentCount ?? undefined,
+        netCount: source.netCount ?? undefined,
+        complexity: source.complexity ?? undefined,
+        edaTool: source.edaTool ?? undefined,
+        designRequirements: source.designRequirements ?? undefined,
+        stackupRequirements: source.stackupRequirements ?? undefined,
+        priority: source.priority,
+      });
+      message.success('已从原订单复制基本信息');
+    } catch (error) {
+      message.error(errorMessage(error));
+    }
+  };
+
   const mutation = useMutation({
     mutationFn: async (values: OrderForm & { submitNow: boolean }) => {
       const { submitNow, ...form } = values;
@@ -84,6 +121,7 @@ export default function OrderNewPage() {
         designRequirements: form.designRequirements || null,
         stackupRequirements: form.stackupRequirements || null,
         remark: form.remark || null,
+        relatedOrderId: form.relatedOrderId ?? null,
       });
       const orderId = created.order.id;
 
@@ -97,6 +135,27 @@ export default function OrderNewPage() {
         }
       }
 
+      // 关联了原订单：把它的最新输入资料和交付物复制过来，作为新订单的输入资料
+      const copyFailed: string[] = [];
+      if (form.relatedOrderId !== undefined) {
+        try {
+          const source = await fileApi.list(form.relatedOrderId);
+          const latest = source.items.filter(
+            (file) =>
+              file.isLatest && (file.category === 'input' || file.category === 'deliverable'),
+          );
+          for (const file of latest) {
+            try {
+              await fileApi.copy(orderId, form.relatedOrderId, file.id);
+            } catch {
+              copyFailed.push(file.originalName);
+            }
+          }
+        } catch {
+          copyFailed.push('原订单的文件');
+        }
+      }
+
       // 订单已经创建，提交失败不丢弃订单，提示后到详情页处理
       let submitError: string | null = null;
       if (submitNow) {
@@ -106,13 +165,19 @@ export default function OrderNewPage() {
           submitError = errorMessage(error);
         }
       }
-      return { orderId, failed, submitError };
+      return { orderId, failed, copyFailed, submitError };
     },
-    onSuccess: ({ orderId, failed, submitError }) => {
+    onSuccess: ({ orderId, failed, copyFailed, submitError }) => {
       message.success('订单已创建');
       if (failed.length > 0) {
         message.warning({
           content: `有 ${failed.length} 个文件上传失败：${failed.join('、')}。可在订单详情的"文件"页签补传`,
+          duration: 6,
+        });
+      }
+      if (copyFailed.length > 0) {
+        message.warning({
+          content: `从原订单复制文件失败：${copyFailed.join('、')}。可在订单详情的"文件"页签重新上传`,
           duration: 6,
         });
       }
@@ -166,6 +231,22 @@ export default function OrderNewPage() {
                 value: customer.id,
                 label: `${customer.name}${customer.shortName ? `（${customer.shortName}）` : ''}`,
               }))}
+            />
+          </Form.Item>
+
+          <Form.Item
+            name="relatedOrderId"
+            label="关联原订单（选填）"
+            extra="改版订单用：选同一客户已完成的订单，自动带出基本信息；保存时把它的最新文件复制为新订单的输入资料"
+          >
+            <Select
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder={customerId === undefined ? '先选择客户' : '选择原订单'}
+              loading={relatedQuery.isLoading}
+              options={relatedOptions}
+              onChange={(value) => void applyRelated(value)}
             />
           </Form.Item>
 

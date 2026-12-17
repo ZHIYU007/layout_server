@@ -11,7 +11,9 @@ export type StageAction =
   | 'approve'
   | 'reject'
   | 'confirm'
-  | 'customer_reject';
+  | 'customer_reject'
+  /** 变更单生效：已结束或待客户确认的环节回到整改中 */
+  | 'reopen';
 
 export interface StageContext {
   seq: number;
@@ -29,10 +31,10 @@ const TRANSITIONS: Record<StageStatus, Partial<Record<StageAction, StageStatus>>
   not_started: { start: 'in_progress', skip: 'skipped' },
   in_progress: { submit: 'pending_review' },
   pending_review: { approve: 'pending_confirm', reject: 'rework' },
-  pending_confirm: { confirm: 'completed', customer_reject: 'rework' },
+  pending_confirm: { confirm: 'completed', customer_reject: 'rework', reopen: 'rework' },
   rework: { submit: 'pending_review' },
-  completed: {},
-  skipped: {},
+  completed: { reopen: 'rework' },
+  skipped: { reopen: 'rework' },
 };
 
 /** 内部审核通过后，是否还需要客户确认 */

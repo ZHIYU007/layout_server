@@ -1,13 +1,17 @@
-import { and, asc, count, desc, eq, lt, notInArray } from 'drizzle-orm';
+import { and, asc, count, desc, eq, lt, notInArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { AuthUser } from '../../core/auth.js';
 import { writeAudit } from '../../core/audit.js';
+import { addDays, todayStr } from '../../core/datetime.js';
 import { badRequest, conflict, forbidden, notFound } from '../../core/errors.js';
 import { notify } from '../../core/notify.js';
 import { hasPermission, hasRole } from '../../core/rbac.js';
 import { dataScope } from '../../core/scope.js';
 import type { Db, DbExecutor } from '../../db/index.js';
 import {
+  CHANGE_TYPES,
+  orderChanges,
+  orderChangeStages,
   orderStages,
   orders,
   REVIEW_REASON_CATEGORIES,
@@ -18,13 +22,15 @@ import {
   stageTemplates,
   users,
 } from '../../db/schema/index.js';
-import { loadOrder, type RequestMeta } from '../order/service.js';
+import { dateStr, loadOrder, type RequestMeta } from '../order/service.js';
 import {
   bindAttachments,
+  bindChangeAttachments,
   bindEvidence,
   bindReviewAttachments,
   bindStageFiles,
   designerVisibleFiles,
+  listChangeFiles,
   listStageFiles,
   loadEvidenceFile,
   reviewerVisibleFiles,
@@ -955,4 +961,264 @@ export function listStages(db: DbExecutor, user: AuthUser, orderId: number) {
     .orderBy(asc(orderStages.seq))
     .all();
   return { items: stageRows.map((row) => getStageDetail(db, user, row.id)) };
+}
+
+// ---- 变更单 ----
+
+export const changeSchema = z.object({
+  type: z.enum(CHANGE_TYPES),
+  description: z.string().trim().min(1).max(5000),
+  /** 受影响、需要重开的环节序号 */
+  stageSeqs: z.array(z.coerce.number().int().positive()).max(5).default([]),
+  /** 变更后的承诺交期；不填表示沿用原交期 */
+  newPromisedDate: dateStr.nullish(),
+  /** 事先上传的附件（新原理图、新要求文件） */
+  attachmentFileIds: z.array(z.coerce.number().int().positive()).max(20).optional(),
+});
+
+export type ChangeInput = z.infer<typeof changeSchema>;
+
+/** 变更可以重开的环节：已结束，或已过内部审核、正在等客户确认 */
+const REOPENABLE_STATUSES: readonly string[] = ['completed', 'skipped', 'pending_confirm'];
+
+/** 变更后的延期提醒：重排后的计划日期晚于承诺交期 */
+function scheduleWarning(db: DbExecutor, orderId: number): string | null {
+  const order = db
+    .select({ promisedDate: orders.promisedDate })
+    .from(orders)
+    .where(eq(orders.id, orderId))
+    .get();
+  const stages = db
+    .select({
+      id: orderStages.id,
+      name: orderStages.name,
+      status: orderStages.status,
+      plannedDate: orderStages.plannedDate,
+    })
+    .from(orderStages)
+    .where(eq(orderStages.orderId, orderId))
+    .orderBy(asc(orderStages.seq))
+    .all();
+  const open = stages.filter((stage) => stage.status !== 'completed' && stage.status !== 'skipped');
+  const last = open[open.length - 1];
+  if (!order?.promisedDate || !last?.plannedDate || last.plannedDate <= order.promisedDate) {
+    return null;
+  }
+  const no = stages.findIndex((stage) => stage.id === last.id) + 1;
+  return `按重排的计划日期，环节 ${no}「${last.name}」的计划日期 ${last.plannedDate} 晚于承诺交期 ${order.promisedDate}`;
+}
+
+/**
+ * 登记变更：画到一半时原理图或需求变了。管理员登记即生效。
+ * 受影响且已结束的环节回到整改中，并挂一条对设计师可见的意见；计划日期从今天起重新排。
+ */
+export function createChange(
+  db: Db,
+  actor: AuthUser,
+  orderId: number,
+  input: ChangeInput,
+  meta: RequestMeta,
+): { warnings: string[] } {
+  const order = loadOrder(db, actor, orderId);
+  if (!hasRole(actor, 'admin')) throw forbidden('只有管理员可以登记变更');
+  if (order.status !== 'in_progress' && order.status !== 'pending_accept') {
+    throw badRequest('只有进行中或待验收的订单可以登记变更；已完成的订单请新建订单并关联');
+  }
+
+  const stageRows = db
+    .select()
+    .from(orderStages)
+    .where(eq(orderStages.orderId, orderId))
+    .orderBy(asc(orderStages.seq))
+    .all();
+  const seqs = [...new Set(input.stageSeqs)];
+  const affected = seqs.map((seq) => {
+    const stage = stageRows.find((row) => row.seq === seq);
+    if (!stage) throw badRequest(`环节 ${seq} 不存在`);
+    if (!REOPENABLE_STATUSES.includes(stage.status)) {
+      throw badRequest(`环节「${stage.name}」当前不能重开`);
+    }
+    return stage;
+  });
+  const affectedIds = new Set(affected.map((stage) => stage.id));
+
+  db.transaction((tx) => {
+    const last = tx
+      .select({ value: sql<number>`coalesce(max(${orderChanges.seq}), 0)` })
+      .from(orderChanges)
+      .where(eq(orderChanges.orderId, orderId))
+      .get();
+    const seq = (last?.value ?? 0) + 1;
+    const change = tx
+      .insert(orderChanges)
+      .values({
+        orderId,
+        seq,
+        type: input.type,
+        description: input.description,
+        previousPromisedDate: order.promisedDate,
+        newPromisedDate: input.newPromisedDate ?? null,
+        createdBy: actor.id,
+      })
+      .returning({ id: orderChanges.id })
+      .get();
+
+    for (const stage of affected) {
+      tx.insert(orderChangeStages)
+        .values({ changeId: change.id, orderStageId: stage.id })
+        .run();
+      // 设计师必须先填写这条意见的整改说明，才能重新提交
+      const submission = tx
+        .select({ id: stageSubmissions.id })
+        .from(stageSubmissions)
+        .where(
+          and(
+            eq(stageSubmissions.orderStageId, stage.id),
+            eq(stageSubmissions.round, stage.round),
+          ),
+        )
+        .get();
+      tx.insert(reviewFindings)
+        .values({
+          orderStageId: stage.id,
+          submissionId: submission?.id ?? null,
+          severity: 'major',
+          content: `按变更 #${seq} 调整：${input.description}`,
+          visibility: 'designer',
+          createdBy: actor.id,
+        })
+        .run();
+      applyTransition(
+        tx,
+        order,
+        stage,
+        'rework',
+        'reopen',
+        actor.id,
+        { completedAt: null, customerConfirmedAt: null, skipReason: null },
+        `变更 #${seq}：${input.description}`,
+      );
+    }
+    bindChangeAttachments(tx, order.id, input.attachmentFileIds ?? [], change.id);
+
+    // 受影响环节及其后还没完成的环节，计划日期从今天起重新排
+    if (affected.length > 0) {
+      const firstSeq = Math.min(...seqs);
+      const defaultDays = new Map(
+        tx
+          .select({ id: orderStages.id, days: stageTemplates.defaultDays })
+          .from(orderStages)
+          .innerJoin(stageTemplates, eq(orderStages.templateId, stageTemplates.id))
+          .where(eq(orderStages.orderId, orderId))
+          .all()
+          .map((row) => [row.id, row.days]),
+      );
+      let previous = todayStr();
+      for (const stage of stageRows) {
+        const wasFinished = stage.status === 'completed' || stage.status === 'skipped';
+        if (stage.seq < firstSeq || (wasFinished && !affectedIds.has(stage.id))) continue;
+        const plannedDate = addDays(previous, defaultDays.get(stage.id) ?? 1);
+        tx.update(orderStages)
+          .set({ plannedDate })
+          .where(eq(orderStages.id, stage.id))
+          .run();
+        previous = plannedDate;
+      }
+    }
+
+    if (input.newPromisedDate && input.newPromisedDate !== order.promisedDate) {
+      tx.update(orders)
+        .set({ promisedDate: input.newPromisedDate })
+        .where(eq(orders.id, orderId))
+        .run();
+      tx.insert(stageHistories)
+        .values({
+          orderId,
+          orderStageId: null,
+          fromStatus: order.status,
+          toStatus: order.status,
+          action: 'change',
+          operatorId: actor.id,
+          remark: `变更 #${seq}：交期 ${order.promisedDate ?? '未填'} → ${input.newPromisedDate}`,
+        })
+        .run();
+    }
+
+    writeAudit(tx, {
+      actorId: actor.id,
+      actorName: actor.realName,
+      action: 'order.change',
+      entityType: 'order',
+      entityId: orderId,
+      after: {
+        seq,
+        type: input.type,
+        stages: seqs,
+        newPromisedDate: input.newPromisedDate ?? null,
+      },
+      ...meta,
+    });
+    notify(
+      tx,
+      [order.pmOwnerId, order.salesOwnerId, order.designerId],
+      {
+        type: 'order.changed',
+        title: `变更 #${seq}：${order.orderNo}`,
+        content: input.description,
+        linkUrl: `/orders/${order.id}`,
+      },
+      actor.id,
+    );
+  });
+
+  const warnings: string[] = [];
+  const schedule = scheduleWarning(db, orderId);
+  if (schedule) warnings.push(schedule);
+  if (affected.length > 0 && !input.newPromisedDate) {
+    warnings.push(`未填写新交期，原交期 ${order.promisedDate ?? '未填'} 可能无法保证`);
+  }
+  return { warnings };
+}
+
+export function listChanges(db: DbExecutor, user: AuthUser, orderId: number) {
+  loadOrder(db, user, orderId);
+  const rows = db
+    .select({
+      id: orderChanges.id,
+      seq: orderChanges.seq,
+      type: orderChanges.type,
+      description: orderChanges.description,
+      previousPromisedDate: orderChanges.previousPromisedDate,
+      newPromisedDate: orderChanges.newPromisedDate,
+      createdByName: users.realName,
+      createdAt: orderChanges.createdAt,
+    })
+    .from(orderChanges)
+    .leftJoin(users, eq(orderChanges.createdBy, users.id))
+    .where(eq(orderChanges.orderId, orderId))
+    .orderBy(desc(orderChanges.seq))
+    .all();
+
+  const items = rows.map((row) => {
+    const stages = db
+      .select({
+        id: orderStages.id,
+        seq: orderStages.seq,
+        name: orderStages.name,
+        status: orderStages.status,
+      })
+      .from(orderChangeStages)
+      .innerJoin(orderStages, eq(orderChangeStages.orderStageId, orderStages.id))
+      .where(eq(orderChangeStages.changeId, row.id))
+      .orderBy(asc(orderStages.seq))
+      .all();
+    return {
+      ...row,
+      stages,
+      attachments: listChangeFiles(db, user, row.id),
+      // 受影响环节全部再次完成，这次变更才算完成
+      open: stages.some((stage) => stage.status !== 'completed'),
+    };
+  });
+  return { items };
 }

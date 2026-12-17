@@ -1,4 +1,4 @@
-import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import { createdAtOnly, timestamps } from './_helpers.js';
 import { users } from './iam.js';
 import { orders } from './order.js';
@@ -158,6 +158,47 @@ export const reviewFindings = sqliteTable(
     index('review_findings_stage_idx').on(t.orderStageId),
     index('review_findings_status_idx').on(t.status),
   ],
+);
+
+export const CHANGE_TYPES = ['schematic', 'requirement', 'other'] as const;
+
+/**
+ * 变更单：画到一半时原理图或需求变了，由管理员登记。
+ * 登记即生效：受影响且已结束的环节回到整改中，承诺交期可以一并更新。
+ */
+export const orderChanges = sqliteTable(
+  'order_changes',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    orderId: integer('order_id')
+      .notNull()
+      .references(() => orders.id, { onDelete: 'cascade' }),
+    /** 订单内第几次变更 */
+    seq: integer('seq').notNull(),
+    type: text('type', { enum: CHANGE_TYPES }).notNull(),
+    description: text('description').notNull(),
+    previousPromisedDate: text('previous_promised_date'),
+    newPromisedDate: text('new_promised_date'),
+    createdBy: integer('created_by')
+      .notNull()
+      .references(() => users.id),
+    ...timestamps(),
+  },
+  (t) => [uniqueIndex('order_changes_order_seq_uniq').on(t.orderId, t.seq)],
+);
+
+/** 变更影响到的环节。环节再次完成后，这次变更才算完成 */
+export const orderChangeStages = sqliteTable(
+  'order_change_stages',
+  {
+    changeId: integer('change_id')
+      .notNull()
+      .references(() => orderChanges.id, { onDelete: 'cascade' }),
+    orderStageId: integer('order_stage_id')
+      .notNull()
+      .references(() => orderStages.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.changeId, t.orderStageId] })],
 );
 
 /** 环节与订单的状态变更历史，订单时间轴用 */

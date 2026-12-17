@@ -4,12 +4,15 @@ import { currentUser } from '../../core/auth.js';
 import { requirePerm } from '../../core/rbac.js';
 import { getOrderDetail, reasonSchema } from '../order/service.js';
 import {
+  changeSchema,
   closeFinding,
   confirmSchema,
   confirmStage,
+  createChange,
   createFinding,
   findingInputSchema,
   getStageDetail,
+  listChanges,
   listStages,
   resolveFinding,
   resolveSchema,
@@ -100,6 +103,29 @@ export async function workflowRoutes(app: FastifyInstance): Promise<void> {
       const actor = currentUser(request);
       confirmStage(app.db, actor, id, seq, input, meta(request));
       return getOrderDetail(app.db, actor, id);
+    },
+  );
+
+  // ---- 变更单 ----
+
+  app.get(
+    '/orders/:id/changes',
+    { preHandler: [app.authenticate, requirePerm('order:view')] },
+    async (request) => {
+      const { id } = idParamSchema.parse(request.params);
+      return listChanges(app.db, currentUser(request), id);
+    },
+  );
+
+  app.post(
+    '/orders/:id/changes',
+    { preHandler: [app.authenticate] },
+    async (request) => {
+      const { id } = idParamSchema.parse(request.params);
+      const input = changeSchema.parse(request.body);
+      const actor = currentUser(request);
+      const { warnings } = createChange(app.db, actor, id, input, meta(request));
+      return { ...getOrderDetail(app.db, actor, id), warnings };
     },
   );
 

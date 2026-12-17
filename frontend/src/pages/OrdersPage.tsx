@@ -22,11 +22,19 @@ interface Filters {
   stage?: number;
   overdue: boolean;
   mine: boolean;
+  changed: boolean;
   page: number;
   pageSize: number;
 }
 
-const INITIAL_FILTERS: Filters = { keyword: '', overdue: false, mine: false, page: 1, pageSize: 20 };
+const INITIAL_FILTERS: Filters = {
+  keyword: '',
+  overdue: false,
+  mine: false,
+  changed: false,
+  page: 1,
+  pageSize: 20,
+};
 
 // 筛选按库里的环节序号（seq）提交，界面上显示的序号从 1 开始
 const STAGE_OPTIONS = [
@@ -47,6 +55,7 @@ export default function OrdersPage() {
     stage: filters.stage,
     overdue: filters.overdue ? 'true' : undefined,
     mine: filters.mine ? 'true' : undefined,
+    changed: filters.changed ? 'true' : undefined,
     page: filters.page,
     pageSize: filters.pageSize,
   };
@@ -124,6 +133,17 @@ export default function OrdersPage() {
         return tag ? <Tag color={tag.color}>{tag.text}</Tag> : null;
       },
     },
+    {
+      title: '变更',
+      key: 'change',
+      width: 90,
+      render: (_value, row) =>
+        row.openChangeCount > 0 ? (
+          <Tag color="orange">返工 {row.openChangeCount}</Tag>
+        ) : (
+          <span style={{ color: '#999' }}>—</span>
+        ),
+    },
     // 设计师只看自己的订单，不需要销售和设计师两列
     ...(scope !== 'designer'
       ? ([
@@ -192,6 +212,12 @@ export default function OrdersPage() {
         </Checkbox>
         <Checkbox checked={filters.mine} onChange={(event) => update({ mine: event.target.checked })}>
           仅看我的
+        </Checkbox>
+        <Checkbox
+          checked={filters.changed}
+          onChange={(event) => update({ changed: event.target.checked })}
+        >
+          有变更未完成
         </Checkbox>
         <Button onClick={() => setFilters(INITIAL_FILTERS)}>重置</Button>
       </div>

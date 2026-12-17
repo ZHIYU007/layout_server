@@ -1,10 +1,10 @@
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildApp } from '../src/app.js';
 import { hashPassword } from '../src/core/password.js';
 import { requirePerm } from '../src/core/rbac.js';
 import { roles, userRoles, users } from '../src/db/schema/index.js';
+import { createTestApp } from './helpers.js';
 
 const ADMIN_PASSWORD = 'Test@123456';
 const SALES_PASSWORD = 'Sales@123456';
@@ -26,13 +26,10 @@ function login(username: string, password: string) {
   });
 }
 
+let cleanup: () => Promise<void>;
+
 beforeAll(async () => {
-  app = await buildApp({
-    dbPath: ':memory:',
-    jwtSecret: 'test-secret',
-    adminPassword: ADMIN_PASSWORD,
-    logger: false,
-  });
+  ({ app, cleanup } = await createTestApp({ adminPassword: ADMIN_PASSWORD }));
 
   // 仅测试用的受保护路由，用来验证权限守卫
   app.get(
@@ -58,7 +55,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await app.close();
+  await cleanup();
 });
 
 describe('后端骨架', () => {

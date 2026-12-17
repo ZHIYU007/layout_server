@@ -1,7 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildApp } from '../src/app.js';
-import { api, createUser, loginAs, type TestUser } from './helpers.js';
+import { api, createTestApp, createUser, loginAs, type TestUser } from './helpers.js';
 
 const ADMIN_PASSWORD = 'Test@123456';
 
@@ -13,13 +12,10 @@ let reviewer: TestUser;
 let vendorId: number;
 let orderId: number;
 
+let cleanup: () => Promise<void>;
+
 beforeAll(async () => {
-  app = await buildApp({
-    dbPath: ':memory:',
-    jwtSecret: 'test-secret',
-    adminPassword: ADMIN_PASSWORD,
-    logger: false,
-  });
+  ({ app, cleanup } = await createTestApp({ adminPassword: ADMIN_PASSWORD }));
   // 种子管理员处于"首次登录必须改密"状态，这里另建一个已可用的管理员
   admin = await createUser(app, 'admin01', ['admin'], ADMIN_PASSWORD);
   sales1 = await createUser(app, 'sales01', ['sales']);
@@ -41,7 +37,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await app.close();
+  await cleanup();
 });
 
 describe('订单', () => {

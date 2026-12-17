@@ -42,6 +42,11 @@ export function errorHandler(
 
   // SQLite 唯一键、外键等约束冲突
   const errorCode = 'code' in error && typeof error.code === 'string' ? error.code : '';
+  if (errorCode === 'FST_REQ_FILE_TOO_LARGE') {
+    return reply
+      .status(413)
+      .send({ error: { code: 'FILE_TOO_LARGE', message: '文件超过大小限制' } });
+  }
   if (errorCode.startsWith('SQLITE_CONSTRAINT')) {
     return reply
       .status(409)

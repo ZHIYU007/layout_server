@@ -18,6 +18,14 @@ import {
   users,
 } from '../../db/schema/index.js';
 import { loadOrder, type RequestMeta } from '../order/service.js';
+import {
+  bindAttachments,
+  bindEvidence,
+  bindStageFiles,
+  listStageFiles,
+  loadEvidenceFile,
+  unboundStageFiles,
+} from '../file/service.js';
 import { nextStageStatus, type StageContext, type StageStatus } from './state-machine.js';
 
 export const submitSchema = z.object({
@@ -31,6 +39,8 @@ export const findingInputSchema = z.object({
   severity: z.enum(['critical', 'major', 'minor']),
   content: z.string().trim().min(1).max(5000),
   visibility: z.enum(['internal', 'customer', 'vendor']).optional(),
+  /** 事先上传的截图等附件 */
+  attachmentFileIds: z.array(z.coerce.number().int().positive()).max(20).optional(),
 });
 
 export const reviewSchema = z.object({
@@ -320,7 +330,12 @@ export function submitStage(
     if (open > 0) throw badRequest(`还有 ${open} 条审核意见未填写整改说明`);
   }
 
-  // 交付物是否齐全的检查在文件模块完成后接入
+  // 每一轮提交都要有交付物；本轮上传的文件随提交记录一起归档
+  const pendingFiles = unboundStageFiles(db, order.id, stage.id);
+  if (!pendingFiles.some((file) => file.category === 'deliverable')) {
+    throw badRequest('请先上传本环节的交付物再提交');
+  }
+
   const next = nextStageStatus(stage.status, 'submit', stageContext(order, stage));
   const round = stage.round + 1;
   const resubmit = stage.status === 'rework';
@@ -338,6 +353,8 @@ export function submitStage(
       })
       .returning({ id: stageSubmissions.id })
       .get();
+
+    const bound = bindStageFiles(tx, order.id, stage.id, submission.id);
 
     applyTransition(
       tx,
@@ -358,6 +375,7 @@ export function submitStage(
     auditStageAction(tx, actor, order, stage, resubmit ? 'resubmit' : 'submit', meta, {
       round,
       submissionId: submission.id,
+      fileCount: bound,
     });
     notify(
       tx,
@@ -436,20 +454,21 @@ export function reviewStage(
       .returning({ id: reviews.id })
       .get();
 
-    if (newFindings.length > 0) {
-      tx.insert(reviewFindings)
-        .values(
-          newFindings.map((finding) => ({
-            orderStageId: stage.id,
-            submissionId: submission.id,
-            reviewId: review.id,
-            severity: finding.severity,
-            content: finding.content,
-            visibility: finding.visibility ?? 'internal',
-            createdBy: actor.id,
-          })),
-        )
-        .run();
+    for (const finding of newFindings) {
+      const created = tx
+        .insert(reviewFindings)
+        .values({
+          orderStageId: stage.id,
+          submissionId: submission.id,
+          reviewId: review.id,
+          severity: finding.severity,
+          content: finding.content,
+          visibility: finding.visibility ?? 'internal',
+          createdBy: actor.id,
+        })
+        .returning({ id: reviewFindings.id })
+        .get();
+      bindAttachments(tx, order.id, finding.attachmentFileIds ?? [], created.id, review.id);
     }
 
     const patch: Partial<typeof orderStages.$inferInsert> = {
@@ -505,7 +524,15 @@ export function confirmStage(
   const confirmed = input.decision === 'confirmed';
   if (!confirmed && !input.comment) throw badRequest('客户退回时必须填写原因');
 
-  // 凭证文件的上传与校验在文件模块完成后接入
+  // 邮件、微信确认要有截图或邮件附件作为凭证
+  const needsEvidence = input.channel === 'email' || input.channel === 'wechat';
+  if (needsEvidence && !input.evidenceFileId) {
+    throw badRequest('邮件或微信确认需要上传确认凭证');
+  }
+  const evidence = input.evidenceFileId
+    ? loadEvidenceFile(db, order.id, input.evidenceFileId)
+    : null;
+
   const next = nextStageStatus(
     stage.status,
     confirmed ? 'confirm' : 'customer_reject',
@@ -514,7 +541,8 @@ export function confirmStage(
 
   db.transaction((tx) => {
     const submission = latestSubmission(tx, stage);
-    tx.insert(reviews)
+    const review = tx
+      .insert(reviews)
       .values({
         orderStageId: stage.id,
         submissionId: submission.id,
@@ -526,10 +554,12 @@ export function confirmStage(
         channel: input.channel,
         reasonCategory: confirmed ? null : (input.reasonCategory ?? 'customer_change'),
         comment: input.comment ?? null,
-        evidenceFileId: input.evidenceFileId ?? null,
+        evidenceFileId: evidence?.id ?? null,
         reviewedAt: new Date(),
       })
-      .run();
+      .returning({ id: reviews.id })
+      .get();
+    if (evidence) bindEvidence(tx, evidence.id, review.id);
 
     const patch: Partial<typeof orderStages.$inferInsert> = { customerConfirmedAt: new Date() };
     if (next === 'completed') patch.completedAt = new Date();
@@ -588,6 +618,7 @@ export function createFinding(
       })
       .returning()
       .get();
+    bindAttachments(tx, order.id, input.attachmentFileIds ?? [], created.id, null);
     auditStageAction(tx, actor, order, stage, 'finding.create', meta, {
       findingId: created.id,
       severity: created.severity,
@@ -735,6 +766,7 @@ export function getStageDetail(db: DbExecutor, user: AuthUser, stageId: number) 
     submissions,
     reviews: reviewRows,
     findings: findingRows,
+    files: listStageFiles(db, stageId),
     permissions: stagePermissions(user, order, stage, template),
   };
 }

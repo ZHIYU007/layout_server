@@ -29,3 +29,6 @@ Thumbs.db
 
 # Claude Code 本机设置
 .claude/settings.local.json
+
+# 端到端测试截图
+frontend/e2e/shots/

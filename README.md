@@ -1,6 +1,6 @@
 # PCB Layout 设计外包订单管理系统
 
-管理"接单—派单—审核—交付"全流程的 Web 系统。当前处于设计阶段，代码尚未开始。
+管理"接单—派单—审核—交付"全流程的 Web 系统。第一期开发中，已可用的部分：账号与权限、客户与设计公司、订单与派单、五个审核点的流转与审核意见、文件上传与版本管理。
 
 ## 文档
 
@@ -12,12 +12,33 @@
 ## 目录
 
 - `docs/` 设计文档
-- `backend/` 后端（Node.js + TypeScript + Fastify），待建
-- `frontend/` 前端（React + Ant Design），待建
-- `deploy/` 部署脚本，待建
+- `backend/` 后端（Node.js + TypeScript + Fastify + SQLite）
+- `frontend/` 前端（React + Ant Design + Vite）
+- `frontend/e2e/` 端到端冒烟测试
 
 ## 开发环境
 
 - Node.js 24
 - Git 2.56
-- 运行时数据目录：`D:\pcb-oms-data`，不在代码仓库内
+- 运行时数据目录：`D:\pcb-oms-data`，不在代码仓库内（数据库、上传的文件、备份）
+
+## 运行
+
+```powershell
+npm install --prefix backend
+npm install --prefix frontend
+Copy-Item backend\.env.example backend\.env   # 改好 DATA_DIR 和 ADMIN_INIT_PASSWORD
+npm run build --prefix frontend               # 前端构建产物由后端一并托管
+npm run dev --prefix backend                  # 浏览器打开 http://localhost:8000
+```
+
+首次启动会创建管理员账号 `admin`，初始密码取自 `.env` 里的 `ADMIN_INIT_PASSWORD`，首次登录时必须修改。
+
+## 测试
+
+```powershell
+npm test --prefix backend       # 后端接口测试，使用内存数据库
+npm run e2e --prefix backend    # 端到端冒烟测试
+```
+
+端到端冒烟测试会在临时目录起一个独立的后端实例，用本机 Edge 走一遍"登录—建客户—建订单—派单—上传交付物—退回并粘贴截图—整改重提—审核通过—代录客户确认"，截图存到 `frontend/e2e/shots/`。它不读写正式数据目录。

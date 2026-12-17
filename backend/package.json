@@ -14,7 +14,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed-cli.ts",
-    "test": "vitest run"
+    "test": "vitest run",
+    "e2e": "tsx ../frontend/e2e/run.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.5",

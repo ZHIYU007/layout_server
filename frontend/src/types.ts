@@ -78,6 +78,22 @@ export interface OrderListItem {
   warning: OrderWarning;
 }
 
+/** 回收站里的订单：已取消 */
+export interface TrashItem {
+  id: number;
+  orderNo: string;
+  projectName: string;
+  boardName: string;
+  customerName: string | null;
+  salesOwnerName: string | null;
+  designerName: string | null;
+  designerCompany: string | null;
+  cancelReason: string | null;
+  cancelledAt: string;
+  cancelledByName: string | null;
+  createdAt: string;
+}
+
 export interface Order {
   id: number;
   orderNo: string;

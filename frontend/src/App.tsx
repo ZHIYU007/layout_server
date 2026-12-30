@@ -14,6 +14,7 @@ import OrderDetailPage from './pages/OrderDetailPage';
 import OrderNewPage from './pages/OrderNewPage';
 import OrdersPage from './pages/OrdersPage';
 import ProfilePage from './pages/ProfilePage';
+import TrashPage from './pages/TrashPage';
 import UsersPage from './pages/UsersPage';
 
 dayjs.locale('zh-cn');
@@ -81,6 +82,7 @@ export default function App() {
                   <Route path="/" element={<Navigate to="/orders" replace />} />
                   <Route path="/orders" element={<OrdersPage />} />
                   <Route path="/orders/new" element={<OrderNewPage />} />
+                  <Route path="/orders/trash" element={<TrashPage />} />
                   <Route path="/orders/:id" element={<OrderDetailPage />} />
                   <Route path="/customers" element={<CustomersPage />} />
                   <Route path="/users" element={<UsersPage />} />

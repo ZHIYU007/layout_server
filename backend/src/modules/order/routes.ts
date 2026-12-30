@@ -10,13 +10,17 @@ import {
   getOrderDetail,
   getTimeline,
   listOrders,
+  listTrash,
   orderCreateSchema,
   orderListSchema,
   orderUpdateSchema,
+  purgeOrder,
   reasonSchema,
+  restoreOrder,
   resumeOrder,
   submitOrder,
   suspendOrder,
+  trashListSchema,
   updateOrder,
 } from './service.js';
 
@@ -33,6 +37,16 @@ export async function orderRoutes(app: FastifyInstance): Promise<void> {
     async (request) => {
       const query = orderListSchema.parse(request.query);
       return listOrders(app.db, currentUser(request), query);
+    },
+  );
+
+  /** 回收站：已取消的订单。能看到回收站的人，订单列表里不再显示它们 */
+  app.get(
+    '/orders/trash',
+    { preHandler: [app.authenticate, requirePerm('order:cancel')] },
+    async (request) => {
+      const query = trashListSchema.parse(request.query);
+      return listTrash(app.db, currentUser(request), query);
     },
   );
 
@@ -124,6 +138,34 @@ export async function orderRoutes(app: FastifyInstance): Promise<void> {
       const actor = currentUser(request);
       cancelOrder(app.db, actor, id, reason, meta(request));
       return getOrderDetail(app.db, actor, id);
+    },
+  );
+
+  app.post(
+    '/orders/:id/restore',
+    { preHandler: [app.authenticate, requirePerm('order:cancel')] },
+    async (request) => {
+      const { id } = idParamSchema.parse(request.params);
+      const actor = currentUser(request);
+      restoreOrder(app.db, actor, id, meta(request));
+      return getOrderDetail(app.db, actor, id);
+    },
+  );
+
+  /** 彻底删除回收站里的订单，物理文件一并删除，不可恢复 */
+  app.delete(
+    '/orders/:id',
+    { preHandler: [app.authenticate, requirePerm('order:purge')] },
+    async (request) => {
+      const { id } = idParamSchema.parse(request.params);
+      const result = await purgeOrder(app.db, app.storage, currentUser(request), id, meta(request));
+      if (result.failedFiles > 0) {
+        request.log.warn(
+          { orderId: id, failedFiles: result.failedFiles },
+          '彻底删除订单：有物理文件没能删除',
+        );
+      }
+      return { ok: true };
     },
   );
 

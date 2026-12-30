@@ -96,6 +96,7 @@ export const ACTION_LABEL: Record<string, string> = {
   assign: '派单',
   suspend: '挂起',
   resume: '恢复',
+  restore: '恢复订单',
   cancel: '取消',
   start: '开始',
   skip: '跳过',

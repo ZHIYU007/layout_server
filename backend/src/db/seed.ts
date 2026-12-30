@@ -25,6 +25,7 @@ export const PERMISSIONS = [
   { code: 'order:assign', name: '派单', module: '订单' },
   { code: 'order:suspend', name: '挂起与恢复', module: '订单' },
   { code: 'order:cancel', name: '取消订单', module: '订单' },
+  { code: 'order:purge', name: '彻底删除订单', module: '订单' },
   { code: 'order:export', name: '导出订单', module: '订单' },
   { code: 'order:view_amount', name: '查看订单金额', module: '订单' },
   { code: 'order:view_cost', name: '查看设计成本', module: '订单' },

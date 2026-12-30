@@ -11,6 +11,7 @@ import {
   Form,
   Input,
   Modal,
+  Popconfirm,
   Select,
   Space,
   Spin,
@@ -205,7 +206,7 @@ export default function OrderDetailPage() {
           onSuccess: () => {
             setReasonAction(null);
             reasonForm.resetFields();
-            message.success(action === 'suspend' ? '订单已挂起' : '订单已取消');
+            message.success(action === 'suspend' ? '订单已挂起' : '订单已取消，已移入回收站');
           },
         },
       );
@@ -274,6 +275,7 @@ export default function OrderDetailPage() {
   const canResume = has('order:suspend') && order.status === 'suspended';
   const canCancel =
     has('order:cancel') && order.status !== 'completed' && order.status !== 'cancelled';
+  const canRestore = has('order:cancel') && order.status === 'cancelled';
 
   const activeUsers = (usersQuery.data?.items ?? []).filter((user) => user.status === 'active');
   const userOptions = (roles: string[]) =>
@@ -399,6 +401,21 @@ export default function OrderDetailPage() {
               取消订单
             </Button>
           )}
+          {canRestore && (
+            <Popconfirm
+              title="恢复这张订单？"
+              description="订单回到取消前的状态，环节记录原样保留"
+              okText="恢复"
+              cancelText="取消"
+              onConfirm={() =>
+                run.mutate(() => orderApi.restore(orderId), {
+                  onSuccess: () => message.success('订单已恢复'),
+                })
+              }
+            >
+              <Button loading={busy}>恢复订单</Button>
+            </Popconfirm>
+          )}
         </Space>
       </div>
 
@@ -416,6 +433,13 @@ export default function OrderDetailPage() {
           showIcon
           style={{ marginBottom: 16 }}
           message={`订单已取消：${order.cancelReason}`}
+          action={
+            has('order:cancel') ? (
+              <Button size="small" onClick={() => navigate('/orders/trash')}>
+                打开回收站
+              </Button>
+            ) : undefined
+          }
         />
       )}
       {detail.openChangeCount > 0 && (

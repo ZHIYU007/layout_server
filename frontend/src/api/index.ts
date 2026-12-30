@@ -13,6 +13,7 @@ import type {
   RoleItem,
   StageDetail,
   TimelineItem,
+  TrashItem,
   UserItem,
 } from '../types';
 import { request, upload } from './client';
@@ -48,6 +49,12 @@ export interface OrderListQuery extends Record<string, QueryValue> {
   pageSize?: number;
 }
 
+export interface TrashListQuery extends Record<string, QueryValue> {
+  keyword?: string;
+  page?: number;
+  pageSize?: number;
+}
+
 export interface FindingInput {
   severity: 'critical' | 'major' | 'minor';
   content: string;
@@ -71,6 +78,12 @@ export const orderApi = {
   resume: (id: number) => request<OrderDetail>(`/orders/${id}/resume`, { method: 'POST' }),
   cancel: (id: number, reason: string) =>
     request<OrderDetail>(`/orders/${id}/cancel`, { method: 'POST', body: { reason } }),
+  /** 回收站：已取消的订单 */
+  trash: (query: TrashListQuery) => request<Paged<TrashItem>>('/orders/trash', { query }),
+  /** 从回收站恢复，回到取消前的状态 */
+  restore: (id: number) => request<OrderDetail>(`/orders/${id}/restore`, { method: 'POST' }),
+  /** 彻底删除回收站里的订单，文件和环节记录一并删除 */
+  purge: (id: number) => request<{ ok: boolean }>(`/orders/${id}`, { method: 'DELETE' }),
   timeline: (id: number) => request<{ items: TimelineItem[] }>(`/orders/${id}/timeline`),
   stages: (id: number) => request<{ items: StageDetail[] }>(`/orders/${id}/stages`),
   changes: (id: number) => request<{ items: OrderChange[] }>(`/orders/${id}/changes`),

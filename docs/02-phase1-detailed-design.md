@@ -101,6 +101,8 @@
 | 订单 | 派单（设计师、负责人、审核人、计划日期） | ✓ | – | – | – |
 | 订单 | 挂起 / 恢复 | ✓ | – | – | – |
 | 订单 | 取消 | ✓ | – | – | – |
+| 订单 | 查看回收站、从回收站恢复 | ✓ | – | – | – |
+| 订单 | 彻底删除（回收站里的订单） | ✓ | – | – | – |
 | 订单 | 登记变更（重开环节、改交期） | ✓ | – | – | – |
 | 订单 | 新建时关联原订单（改版） | ✓ | ✓ | – | – |
 | 订单 | 导出 | ✓ | ✓ | – | – |
@@ -133,6 +135,10 @@
 - 审核通过前，本环节所有意见（任何级别）都要关闭。
 - 订单创建后不能换客户；销售不能把客户转给他人。
 - 有未取消订单的客户不能删除。
+- 已取消的订单进入回收站：有取消权限（`order:cancel`）的用户在订单列表里看不到它们，在"回收站"里查看、恢复或彻底删除；没有回收站的其他角色照常在列表里看到"已取消"的订单。
+- 从回收站恢复：订单回到取消前的状态（取消前是挂起的，回到挂起），环节记录原样保留；已开始（进行中、待验收、已挂起）的订单只有管理员能恢复。
+- 彻底删除（`order:purge`）：只针对回收站里已取消的订单，环节、提交、审核、意见、变更、文件记录、时间轴和物理文件一并删除，操作日志保留；被改版订单关联的订单不能删除。
+- 回收站和彻底删除默认只有管理员可用（权限点可另行授予其他角色）。
 - "导出、统计、系统配置、操作日志"四个权限点已预留，对应功能【未实现】。
 
 **关于文件删除**：文件一旦随环节提交，或关联到审核意见、确认记录，就不可删除，只能上传新版本。这样每个轮次提交了什么始终可查。
@@ -142,7 +148,7 @@
 | 模块 | 权限点 |
 |---|---|
 | 客户 | `customer:view` `customer:create` `customer:edit` `customer:delete` `contact:manage` `followup:manage` |
-| 订单 | `order:view` `order:create` `order:edit` `order:assign` `order:suspend` `order:cancel` `order:export` `order:view_amount` `order:view_cost` |
+| 订单 | `order:view` `order:create` `order:edit` `order:assign` `order:suspend` `order:cancel` `order:purge` `order:export` `order:view_amount` `order:view_cost` |
 | 审核点 | `stage:start` `stage:skip` `stage:submit` `stage:review` `stage:confirm` `finding:create` `finding:resolve` `finding:close` |
 | 文件 | `file:upload` `file:download` `file:delete` `file:restore` |
 | 统计 | `report:view` |
@@ -169,6 +175,7 @@
 | 订单列表 | `/orders` | 全部 | 已实现 |
 | 新建订单 | `/orders/new` | admin / sales | 已实现（可关联原订单） |
 | 订单详情 | `/orders/:id` | 全部（按数据范围） | 已实现（进度与审核、文件、时间轴、变更四个页签；无编辑表单） |
+| 回收站 | `/orders/trash` | 有取消权限的用户（默认 admin） | 已实现（恢复、彻底删除） |
 | 待办中心 | `/todos` | 全部 | 【未实现】 |
 | 客户列表 | `/customers` | admin / sales | 已实现（仅新建，无编辑与详情） |
 | 客户详情 | `/customers/:id` | admin / sales | 【未实现】 |
@@ -177,7 +184,7 @@
 | 统计 | `/reports` | admin / sales | 【未实现】 |
 | 系统管理 | `/system/*` | admin | 【未实现】 |
 
-导航栏现有三个入口：订单、客户、用户，按权限显示；设计师在右上角有"个人资料"入口。
+导航栏现有四个入口：订单、回收站、客户、用户，按权限显示；设计师在右上角有"个人资料"入口。
 
 ### 3.2 工作台【未实现】
 
@@ -292,7 +299,7 @@
 | pending_accept 待验收 | ④ 已通过内部审核，等客户确认 | ④ 审核通过 |
 | completed 已完成 | ④ 客户确认 | ④ 客户确认 |
 | suspended 已挂起 | 暂停 | 挂起（记录挂起前状态与原因） |
-| cancelled 已取消 | 终止 | 取消（记录原因） |
+| cancelled 已取消 | 终止，进入回收站 | 取消（记录原因） |
 
 `in_progress` / `pending_accept` / `completed` 不是手工设置的，而是每次环节状态变更后按环节情况回写：没有未完成环节 → 已完成；第一个未完成环节是 ④ 且处于待客户确认 → 待验收；否则 → 进行中。
 
@@ -306,6 +313,8 @@
 | 挂起 | 进行中、待验收 | admin | 原因 |
 | 恢复 | 已挂起 | admin | – |
 | 取消 | 除已完成、已取消外的任何状态 | admin | 原因 |
+| 从回收站恢复 | 已取消 | order:cancel；已开始订单仅管理员 | – |
+| 彻底删除 | 已取消 | order:purge | – |
 | 登记变更 | 进行中、待验收 | admin | 类型、说明；受影响的环节（已完成 / 已跳过 / 待客户确认）；新交期选填 |
 
 环节的推进（开始、跳过、提交、审核、确认）只在订单处于进行中或待验收时允许；草稿、待派单、已挂起、已取消、已完成的订单不能推进环节。
@@ -787,6 +796,9 @@ sequences
 | 订单 | POST `/orders/{id}/suspend` | 挂起 | order:suspend | 已实现 |
 | 订单 | POST `/orders/{id}/resume` | 恢复 | order:suspend | 已实现 |
 | 订单 | POST `/orders/{id}/cancel` | 取消 | order:cancel | 已实现 |
+| 订单 | GET `/orders/trash` | 回收站列表（已取消的订单，含取消原因、取消人、取消时间；关键词、分页） | order:cancel | 已实现 |
+| 订单 | POST `/orders/{id}/restore` | 从回收站恢复，回到取消前的状态 | order:cancel | 已实现 |
+| 订单 | DELETE `/orders/{id}` | 彻底删除回收站里的订单，物理文件一并删除 | order:purge | 已实现 |
 | 订单 | GET `/orders/{id}/timeline` | 时间轴（最近 200 条） | order:view | 已实现 |
 | 订单 | GET / POST `/orders/{id}/changes` | 变更单列表 / 登记变更（只有管理员），返回 `warnings` | order:view / 管理员 | 已实现 |
 | 环节 | GET `/orders/{id}/stages` | 各环节及提交、审核、意见、文件 | order:view | 已实现 |

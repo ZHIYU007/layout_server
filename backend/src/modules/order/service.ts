@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gte, isNotNull, like, lt, lte, notInArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, like, lt, lte, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { z } from 'zod';
 import type { AuthUser } from '../../core/auth.js';
@@ -17,17 +17,23 @@ import {
   type DataScope,
 } from '../../core/scope.js';
 import { nextSequence } from '../../core/sequence.js';
+import type { FileStorage } from '../../core/storage.js';
 import type { Db, DbExecutor } from '../../db/index.js';
 import {
   contacts,
   customers,
+  files,
+  notifications,
   ORDER_STATUSES,
   orderChanges,
   orderChangeStages,
   orderStages,
   orders,
+  reviewFindings,
+  reviews,
   roles,
   stageHistories,
+  stageSubmissions,
   stageTemplates,
   userRoles,
   users,
@@ -241,6 +247,8 @@ export function listOrders(db: DbExecutor, user: AuthUser, query: OrderListQuery
   const today = todayStr();
   const scope = dataScope(db, user);
   const conditions: (SQL | undefined)[] = [eq(orders.isDeleted, false), orderScope(db, user)];
+  // 能进回收站的用户，列表里不显示已取消的订单，它们在回收站里
+  if (hasPermission(user, 'order:cancel')) conditions.push(ne(orders.status, 'cancelled'));
 
   if (query.status) conditions.push(eq(orders.status, query.status));
   if (query.stage) conditions.push(eq(orders.currentStageSeq, query.stage));
@@ -888,8 +896,9 @@ export function cancelOrder(
   }
 
   db.transaction((tx) => {
+    // 挂起前的状态留着：取消前是挂起的订单，从回收站恢复时回到挂起
     tx.update(orders)
-      .set({ status: 'cancelled', cancelReason: reason, resumeStatus: null })
+      .set({ status: 'cancelled', cancelReason: reason })
       .where(eq(orders.id, orderId))
       .run();
     writeHistory(tx, orderId, null, order.status, 'cancelled', 'cancel', actor.id, reason);
@@ -903,6 +912,271 @@ export function cancelOrder(
       ...meta,
     });
   });
+}
+
+export const trashListSchema = listQuerySchema.extend({
+  keyword: z.string().trim().optional(),
+});
+
+export type TrashListQuery = z.infer<typeof trashListSchema>;
+
+function isOrderStatus(value: string | null | undefined): value is (typeof ORDER_STATUSES)[number] {
+  return typeof value === 'string' && (ORDER_STATUSES as readonly string[]).includes(value);
+}
+
+/** 回收站：已取消的订单，带上取消原因、取消人和取消时间 */
+export function listTrash(db: DbExecutor, user: AuthUser, query: TrashListQuery) {
+  const conditions: (SQL | undefined)[] = [
+    eq(orders.isDeleted, false),
+    eq(orders.status, 'cancelled'),
+    orderScope(db, user),
+  ];
+  if (query.keyword) {
+    const kw = `%${query.keyword}%`;
+    conditions.push(
+      or(
+        like(orders.orderNo, kw),
+        like(orders.projectName, kw),
+        like(orders.boardName, kw),
+        like(customers.name, kw),
+      ),
+    );
+  }
+  const where = and(...conditions);
+
+  const total =
+    db
+      .select({ value: count() })
+      .from(orders)
+      .leftJoin(customers, eq(orders.customerId, customers.id))
+      .where(where)
+      .get()?.value ?? 0;
+
+  const salesUser = alias(users, 'sales_user');
+  const designerUser = alias(users, 'designer_user');
+  const rows = db
+    .select({
+      id: orders.id,
+      orderNo: orders.orderNo,
+      projectName: orders.projectName,
+      boardName: orders.boardName,
+      customerName: customers.name,
+      salesOwnerName: salesUser.realName,
+      designerName: designerUser.realName,
+      designerCompany: designerUser.designerCompany,
+      cancelReason: orders.cancelReason,
+      createdAt: orders.createdAt,
+      updatedAt: orders.updatedAt,
+      // 最近一次取消在时间轴里的记录
+      cancelHistoryId: sql<number | null>`(
+        select sh.id from stage_histories sh
+        where sh.order_id = ${orders.id} and sh.action = 'cancel'
+        order by sh.id desc limit 1
+      )`,
+    })
+    .from(orders)
+    .leftJoin(customers, eq(orders.customerId, customers.id))
+    .leftJoin(salesUser, eq(orders.salesOwnerId, salesUser.id))
+    .leftJoin(designerUser, eq(orders.designerId, designerUser.id))
+    .where(where)
+    .orderBy(desc(orders.updatedAt), desc(orders.id))
+    .limit(query.pageSize)
+    .offset(offsetOf(query))
+    .all();
+
+  const historyIds = rows
+    .map((row) => row.cancelHistoryId)
+    .filter((id): id is number => id !== null);
+  const cancels = historyIds.length
+    ? db
+        .select({
+          id: stageHistories.id,
+          createdAt: stageHistories.createdAt,
+          operatorName: users.realName,
+        })
+        .from(stageHistories)
+        .leftJoin(users, eq(stageHistories.operatorId, users.id))
+        .where(inArray(stageHistories.id, historyIds))
+        .all()
+    : [];
+  const cancelById = new Map(cancels.map((row) => [row.id, row]));
+
+  const items = rows.map(({ cancelHistoryId, updatedAt, ...row }) => {
+    const cancel = cancelHistoryId !== null ? cancelById.get(cancelHistoryId) : undefined;
+    return {
+      ...row,
+      cancelledAt: cancel?.createdAt ?? updatedAt,
+      cancelledByName: cancel?.operatorName ?? null,
+    };
+  });
+  return paged(items, total, query);
+}
+
+/** 从回收站恢复：回到取消前的状态，环节记录原样保留 */
+export function restoreOrder(db: Db, actor: AuthUser, orderId: number, meta: RequestMeta): void {
+  const order = loadOrder(db, actor, orderId);
+  if (order.status !== 'cancelled') throw badRequest('只有已取消的订单可以恢复');
+
+  const lastCancel = db
+    .select({ fromStatus: stageHistories.fromStatus })
+    .from(stageHistories)
+    .where(and(eq(stageHistories.orderId, orderId), eq(stageHistories.action, 'cancel')))
+    .orderBy(desc(stageHistories.id))
+    .get();
+  const previous = lastCancel?.fromStatus;
+  if (!isOrderStatus(previous) || CLOSED_STATUSES.includes(previous)) {
+    throw badRequest('找不到取消前的状态，无法恢复');
+  }
+
+  // 与取消的规则一致：订单开始后只有管理员能恢复
+  if (!hasRole(actor, 'admin') && previous !== 'draft' && previous !== 'pending_assign') {
+    throw forbidden('订单已开始，只有管理员可以恢复');
+  }
+
+  // 取消前是挂起的，回到挂起，并找回挂起前的状态
+  let resumeStatus: (typeof ORDER_STATUSES)[number] | null = null;
+  if (previous === 'suspended') {
+    const lastSuspend = db
+      .select({ fromStatus: stageHistories.fromStatus })
+      .from(stageHistories)
+      .where(and(eq(stageHistories.orderId, orderId), eq(stageHistories.action, 'suspend')))
+      .orderBy(desc(stageHistories.id))
+      .get();
+    const beforeSuspend = lastSuspend?.fromStatus;
+    resumeStatus = isOrderStatus(order.resumeStatus)
+      ? order.resumeStatus
+      : isOrderStatus(beforeSuspend)
+        ? beforeSuspend
+        : 'in_progress';
+  }
+
+  db.transaction((tx) => {
+    tx.update(orders)
+      .set({ status: previous, cancelReason: null, resumeStatus })
+      .where(eq(orders.id, orderId))
+      .run();
+    writeHistory(tx, orderId, null, 'cancelled', previous, 'restore', actor.id);
+    writeAudit(tx, {
+      actorId: actor.id,
+      actorName: actor.realName,
+      action: 'order.restore',
+      entityType: 'order',
+      entityId: orderId,
+      before: { status: 'cancelled', cancelReason: order.cancelReason },
+      after: { status: previous },
+      ...meta,
+    });
+  });
+}
+
+export interface PurgeResult {
+  /** 订单下的文件数 */
+  fileCount: number;
+  /** 物理文件没能删掉的数量 */
+  failedFiles: number;
+}
+
+/**
+ * 彻底删除回收站里的订单：环节、提交、审核、意见、变更、文件记录和时间轴一并删除，
+ * 物理文件在事务提交后删除。被改版订单关联的订单不能删。
+ */
+export async function purgeOrder(
+  db: Db,
+  storage: FileStorage,
+  actor: AuthUser,
+  orderId: number,
+  meta: RequestMeta,
+): Promise<PurgeResult> {
+  const order = loadOrder(db, actor, orderId);
+  if (order.status !== 'cancelled') throw badRequest('只有回收站里已取消的订单可以彻底删除');
+
+  const related = db
+    .select({ orderNo: orders.orderNo })
+    .from(orders)
+    .where(and(eq(orders.relatedOrderId, orderId), eq(orders.isDeleted, false)))
+    .all();
+  if (related.length > 0) {
+    throw badRequest(
+      `改版订单 ${related.map((row) => row.orderNo).join('、')} 关联了这张订单，不能彻底删除`,
+    );
+  }
+
+  const stageIds = db
+    .select({ id: orderStages.id })
+    .from(orderStages)
+    .where(eq(orderStages.orderId, orderId))
+    .all()
+    .map((row) => row.id);
+  const changeIds = db
+    .select({ id: orderChanges.id })
+    .from(orderChanges)
+    .where(eq(orderChanges.orderId, orderId))
+    .all()
+    .map((row) => row.id);
+  const fileKeys = db
+    .select({ storageKey: files.storageKey })
+    .from(files)
+    .where(eq(files.orderId, orderId))
+    .all()
+    .map((row) => row.storageKey);
+
+  db.transaction((tx) => {
+    // 从最外层的关联表开始逐层删除，不依赖外键的级联
+    if (changeIds.length > 0) {
+      tx.delete(orderChangeStages).where(inArray(orderChangeStages.changeId, changeIds)).run();
+    }
+    if (stageIds.length > 0) {
+      tx.delete(orderChangeStages).where(inArray(orderChangeStages.orderStageId, stageIds)).run();
+    }
+    tx.delete(files).where(eq(files.orderId, orderId)).run();
+    if (stageIds.length > 0) {
+      tx.delete(reviewFindings).where(inArray(reviewFindings.orderStageId, stageIds)).run();
+      tx.delete(reviews).where(inArray(reviews.orderStageId, stageIds)).run();
+      tx.delete(stageSubmissions).where(inArray(stageSubmissions.orderStageId, stageIds)).run();
+    }
+    tx.delete(orderChanges).where(eq(orderChanges.orderId, orderId)).run();
+    tx.delete(stageHistories).where(eq(stageHistories.orderId, orderId)).run();
+    // 指向这张订单的站内消息已经没有意义
+    tx.delete(notifications).where(eq(notifications.linkUrl, `/orders/${orderId}`)).run();
+    tx.delete(orderStages).where(eq(orderStages.orderId, orderId)).run();
+    tx.delete(orders).where(eq(orders.id, orderId)).run();
+
+    writeAudit(tx, {
+      actorId: actor.id,
+      actorName: actor.realName,
+      action: 'order.purge',
+      entityType: 'order',
+      entityId: orderId,
+      before: {
+        orderNo: order.orderNo,
+        customerId: order.customerId,
+        projectName: order.projectName,
+        boardName: order.boardName,
+        status: order.status,
+        cancelReason: order.cancelReason,
+        stageCount: stageIds.length,
+        changeCount: changeIds.length,
+        fileCount: fileKeys.length,
+      },
+      ...meta,
+    });
+  });
+
+  // 记录已删，再删物理文件：这一步失败只会留下无主的文件，不会让数据不一致
+  let failedFiles = 0;
+  for (const key of fileKeys) {
+    try {
+      await storage.remove(key);
+    } catch {
+      failedFiles += 1;
+    }
+  }
+  try {
+    await storage.removeTree(`orders/${order.orderNo}`);
+  } catch {
+    failedFiles += 1;
+  }
+  return { fileCount: fileKeys.length, failedFiles };
 }
 
 export function getTimeline(db: DbExecutor, user: AuthUser, orderId: number) {

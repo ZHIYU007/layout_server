@@ -1,4 +1,5 @@
 import {
+  DeleteOutlined,
   FileTextOutlined,
   LogoutOutlined,
   TeamOutlined,
@@ -8,12 +9,14 @@ import { App, Button, Layout, Menu, Space, Tag } from 'antd';
 import { useMemo } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth';
+import { APP_NAME } from '../branding';
 import { ROLE_LABEL } from '../format';
 
 const { Header, Sider, Content } = Layout;
 
 const MENU = [
   { key: '/orders', label: '订单', permission: 'order:view', icon: <FileTextOutlined /> },
+  { key: '/orders/trash', label: '回收站', permission: 'order:cancel', icon: <DeleteOutlined /> },
   { key: '/customers', label: '客户', permission: 'customer:view', icon: <TeamOutlined /> },
   { key: '/users', label: '用户', permission: 'system:users', icon: <UserOutlined /> },
 ];
@@ -28,7 +31,11 @@ export default function AppLayout() {
     () => MENU.filter((item) => has(item.permission)).map(({ permission, ...item }) => item),
     [has],
   );
-  const selectedKey = MENU.find((item) => location.pathname.startsWith(item.key))?.key ?? '/orders';
+  // 订单详情、回收站都以 /orders 开头，取匹配得最长的那一项
+  const selectedKey =
+    MENU.filter((item) => has(item.permission) && location.pathname.startsWith(item.key)).sort(
+      (a, b) => b.key.length - a.key.length,
+    )[0]?.key ?? '/orders';
 
   const onLogout = async () => {
     await logout();
@@ -40,7 +47,7 @@ export default function AppLayout() {
     <Layout style={{ minHeight: '100vh' }}>
       <Sider width={200} theme="dark">
         <div style={{ color: '#fff', padding: '18px 20px', fontWeight: 600, fontSize: 16 }}>
-          设计外包管理
+          {APP_NAME}
         </div>
         <Menu
           theme="dark"

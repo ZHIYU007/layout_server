@@ -20,6 +20,8 @@ export interface FileStorage {
   createReadStream(key: string): ReadStream;
   exists(key: string): Promise<boolean>;
   remove(key: string): Promise<void>;
+  /** 删除一个目录及其全部内容。目录不存在时静默返回 */
+  removeTree(key: string): Promise<void>;
 }
 
 export class LocalStorage implements FileStorage {
@@ -57,5 +59,9 @@ export class LocalStorage implements FileStorage {
 
   async remove(key: string): Promise<void> {
     await rm(this.resolve(key), { force: true });
+  }
+
+  async removeTree(key: string): Promise<void> {
+    await rm(this.resolve(key), { recursive: true, force: true });
   }
 }

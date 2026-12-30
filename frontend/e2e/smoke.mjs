@@ -57,6 +57,12 @@ export async function runSmoke(options = {}) {
   // 关闭后的弹窗内容还留在页面上，所以只取当前可见的弹窗
   const clickModalButton = (name) =>
     buttonWithText(page.locator('.ant-modal:visible .ant-modal-content'), name).click();
+  // 气泡确认框里的按钮（如"恢复""彻底删除"），只取当前可见的那个气泡
+  const clickPopconfirm = (name) =>
+    page
+      .locator('.ant-popover:visible button')
+      .filter({ hasText: new RegExp(`^\\s*${name.split('').join('\\s*')}\\s*$`) })
+      .click();
   const chooseOption = async (fieldId, optionText, { close = false } = {}) => {
     await page.locator(`#${fieldId}`).click();
     // 只在当前展开的下拉里找选项：上一个下拉收起时，它的选项还在页面上并且在移动
@@ -160,7 +166,7 @@ export async function runSmoke(options = {}) {
   try {
     await step('打开登录页', async () => {
       await page.goto(`${BASE}/login`);
-      await visible('PCB 设计外包订单管理');
+      await visible('PCB订单管理系统');
       await shot('01-login');
     });
 
@@ -523,6 +529,63 @@ export async function runSmoke(options = {}) {
       await visible('布局图.pdf');
       await visible('布线图.pdf');
       await shot('27-related-order');
+    });
+
+    await step('回收站：取消的订单从列表消失，可恢复，也可彻底删除', async () => {
+      const revisionNo = (await page.locator('h2.page-title').innerText()).split(' · ')[0].trim();
+
+      await clickButton('取消订单');
+      await page.locator('.ant-modal:visible textarea').fill('客户暂停项目');
+      await clickModalButton('确认取消');
+      await visible('订单已取消');
+      await page.locator('.ant-modal:visible').waitFor({ state: 'hidden' });
+      await shot('28-cancelled');
+
+      // 订单列表里不再有它
+      await page.getByRole('menuitem', { name: '订单' }).click();
+      await page.waitForURL('**/orders');
+      await expectMissing(
+        page.locator('a', { hasText: revisionNo }),
+        '已取消的订单不应出现在订单列表',
+      );
+
+      // 回收站里能看到，带取消原因
+      await page.getByRole('menuitem', { name: '回收站' }).click();
+      await page.waitForURL('**/orders/trash');
+      await visible(revisionNo);
+      await visible('客户暂停项目');
+      await shot('29-trash');
+
+      // 恢复：订单回到列表，回收站里不再有它
+      await clickButton('恢复');
+      await clickPopconfirm('恢复');
+      await visible('订单已恢复');
+      await expectMissing(
+        page.locator('a', { hasText: revisionNo }),
+        '恢复后的订单不应留在回收站',
+      );
+      await page.getByRole('menuitem', { name: '订单' }).click();
+      await page.waitForURL('**/orders');
+      await visible(revisionNo);
+
+      // 再取消一次，这次彻底删除
+      await page.locator('a', { hasText: revisionNo }).first().click();
+      await page.waitForURL(/\/orders\/\d+$/);
+      await clickButton('取消订单');
+      await page.locator('.ant-modal:visible textarea').fill('客户取消项目');
+      await clickModalButton('确认取消');
+      await visible('订单已取消');
+      await page.getByRole('menuitem', { name: '回收站' }).click();
+      await page.waitForURL('**/orders/trash');
+      await visible(revisionNo);
+      await clickButton('彻底删除');
+      await clickPopconfirm('彻底删除');
+      await visible('订单已彻底删除');
+      await expectMissing(
+        page.locator('a', { hasText: revisionNo }),
+        '彻底删除的订单不应留在回收站',
+      );
+      await shot('30-trash-purged');
     });
 
     await step('退出登录后回到登录页，受保护页面不能再访问', async () => {

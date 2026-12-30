@@ -1,4 +1,4 @@
-import { PlusOutlined } from '@ant-design/icons';
+import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import { Button, Checkbox, Input, Select, Space, Table, Tag } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useQuery } from '@tanstack/react-query';
@@ -66,6 +66,9 @@ export default function OrdersPage() {
 
   const update = (patch: Partial<Filters>) =>
     setFilters((current) => ({ ...current, page: 1, ...patch }));
+
+  // 能进回收站的人，列表里不显示已取消的订单，状态筛选里也不提供这一项
+  const canTrash = has('order:cancel');
 
   const columns: ColumnsType<OrderListItem> = [
     {
@@ -172,11 +175,18 @@ export default function OrdersPage() {
     <>
       <div className="page-header">
         <h2 className="page-title">订单</h2>
-        {has('order:create') && (
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate('/orders/new')}>
-            新建订单
-          </Button>
-        )}
+        <Space>
+          {canTrash && (
+            <Button icon={<DeleteOutlined />} onClick={() => navigate('/orders/trash')}>
+              回收站
+            </Button>
+          )}
+          {has('order:create') && (
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate('/orders/new')}>
+              新建订单
+            </Button>
+          )}
+        </Space>
       </div>
 
       <div className="filter-bar">
@@ -194,7 +204,9 @@ export default function OrdersPage() {
           style={{ width: 130 }}
           value={filters.status}
           onChange={(value) => update({ status: value })}
-          options={Object.entries(ORDER_STATUS_LABEL).map(([value, label]) => ({ value, label }))}
+          options={Object.entries(ORDER_STATUS_LABEL)
+            .filter(([value]) => !canTrash || value !== 'cancelled')
+            .map(([value, label]) => ({ value, label }))}
         />
         <Select
           allowClear
